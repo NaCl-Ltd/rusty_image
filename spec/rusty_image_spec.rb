@@ -1,13 +1,71 @@
 # frozen_string_literal: true
 
-RSpec.describe RustyImage do
+RSpec.describe RustyImage::Image do
   it "has a version number" do
     expect(RustyImage::VERSION).not_to be nil
   end
 
-  it "can call into Rust" do
-    result = RustyImage.hello("world")
+  %w[png jpg gif webp].each do |format|
+    it "writes and reads #{format}" do
+      path = fixture("a.#{format}")
+      image = described_class.open(path)
+      expect(image.size).to eq [40, 20]
+      expect(color_close?(image.pixel(5, 10), [255, 0, 0])).to be true
+      expect(color_close?(image.pixel(35, 10), [0, 0, 255])).to be true
+    end
+  end
 
-    expect(result).to be("Hello earth, from Rust!")
+  it "detects the format from content, not extension" do
+    path = fixture("a.png")
+    renamed = File.join(tmpdir, "image.bin")
+    File.rename(path, renamed)
+    expect(described_class.open(renamed).size).to eq [40, 20]
+  end
+
+  it "raises RustyImage::Error for invalid files" do
+    path = File.join(tmpdir, "bad.png")
+    File.write(path, "not an image")
+    expect { described_class.open(path) }.to raise_error(RustyImage::Error)
+    expect { described_class.open(File.join(tmpdir, "missing.png")) }.to raise_error(RustyImage::Error)
+  end
+
+  it "raises for unsupported output formats" do
+    image = described_class.new(2, 2, [0, 0, 0])
+    expect { image.write(File.join(tmpdir, "a.tiff")) }.to raise_error(RustyImage::Error, /unsupported/)
+  end
+
+  it "applies EXIF orientation" do
+    path = jpeg_with_orientation("rot.jpg", 6) # rotate 90 CW
+    image = described_class.open(path)
+    expect(image.size).to eq [20, 40]
+    expect(color_close?(image.pixel(10, 5), [255, 0, 0])).to be true
+    expect(color_close?(image.pixel(10, 35), [0, 0, 255])).to be true
+
+    expect(described_class.open(path, autorot: false).size).to eq [40, 20]
+    expect(described_class.dimensions(path)).to eq [20, 40]
+  end
+
+  it "flattens alpha onto white when saving as JPEG" do
+    path = File.join(tmpdir, "a.jpg")
+    described_class.new(4, 4, [0, 0, 0, 0]).write(path)
+    expect(color_close?(described_class.open(path).pixel(1, 1), [255, 255, 255], 5)).to be true
+  end
+
+  it "resizes, crops, rotates and embeds" do
+    image = described_class.open(fixture("a.png"))
+    expect(image.resize(10, 5).size).to eq [10, 5]
+    expect(image.crop(20, 0, 20, 20).pixel(0, 0)).to eq [0, 0, 255, 255]
+    expect(image.rotate90.size).to eq [20, 40]
+    expect(image.flip_horizontal.pixel(0, 0)).to eq [0, 0, 255, 255]
+    padded = image.embed(50, 30, 5, 5, [0, 255, 0, 0])
+    expect(padded.size).to eq [50, 30]
+    expect(padded.pixel(0, 0)).to eq [0, 255, 0, 0]
+    expect { image.crop(30, 0, 20, 20) }.to raise_error(ArgumentError)
+  end
+
+  it "downscales large images" do
+    image = described_class.new(4000, 3000, [10, 20, 30]).resize(400, 300)
+    expect(image.size).to eq [400, 300]
+    expect(color_close?(image.pixel(200, 150), [10, 20, 30], 2)).to be true
   end
 end

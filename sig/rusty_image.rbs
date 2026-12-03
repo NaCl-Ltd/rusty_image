@@ -1,4 +1,33 @@
 module RustyImage
   VERSION: String
-  # See the writing guide of rbs: https://github.com/ruby/rbs#guides
+  FORMATS: Array[String]
+
+  class Error < StandardError
+  end
+
+  class Image
+    type color = Array[Integer]
+
+    def self.open: (String | _ToS path, ?autorot: bool) -> Image
+    def self.dimensions: (String | _ToS path) -> [Integer, Integer]
+    def self.new: (Integer width, Integer height, color color) -> Image
+
+    def width: () -> Integer
+    def height: () -> Integer
+    def size: () -> [Integer, Integer]
+    def has_alpha?: () -> bool
+    def pixel: (Integer x, Integer y) -> Array[Integer]
+    def resize: (Integer width, Integer height) -> Image
+    def crop: (Integer left, Integer top, Integer width, Integer height) -> Image
+    def embed: (Integer width, Integer height, Integer left, Integer top, color color) -> Image
+    def rotate90: () -> Image
+    def rotate180: () -> Image
+    def rotate270: () -> Image
+    def flip_horizontal: () -> Image
+    def flip_vertical: () -> Image
+    def grayscale: () -> Image
+    def blur: (Float sigma) -> Image
+    def sharpen: (Float sigma, Integer threshold) -> Image
+    def write: (String | _ToS path, ?format: String | Symbol | nil, ?quality: Integer?) -> self
+  end
 end

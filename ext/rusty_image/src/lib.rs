@@ -1,23 +1,353 @@
-use magnus::{function, prelude::*, Error, Ruby};
+use std::ffi::c_void;
+use std::fs::File;
+use std::io::BufWriter;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
-pub fn hello(subject: String) -> String {
-    format!("Hello {subject}, from Rust!")
+use image::codecs::gif::GifEncoder;
+use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::PngEncoder;
+use image::codecs::webp::WebPEncoder;
+use image::imageops::FilterType;
+use image::metadata::Orientation;
+use image::{
+    DynamicImage, GenericImageView, ImageDecoder, ImageReader, Rgb, RgbImage, Rgba, RgbaImage,
+};
+use magnus::value::Lazy;
+use magnus::{function, method, prelude::*, Error, ExceptionClass, RModule, Ruby};
+
+/// `RustyImage::Error`, defined in `init`.
+static ERROR_CLASS: Lazy<ExceptionClass> = Lazy::new(|ruby| {
+    let module: RModule = ruby.class_object().const_get("RustyImage").unwrap();
+    module.const_get("Error").unwrap()
+});
+
+fn error(msg: impl std::fmt::Display) -> Error {
+    let ruby = Ruby::get().expect("called from a non-Ruby thread");
+    Error::new(ruby.get_inner(&ERROR_CLASS), msg.to_string())
+}
+
+fn arg_error(msg: impl std::fmt::Display) -> Error {
+    let ruby = Ruby::get().expect("called from a non-Ruby thread");
+    Error::new(ruby.exception_arg_error(), msg.to_string())
+}
+
+/// Runs `f` with the GVL released so that other Ruby threads can run while
+/// heavy image work is in progress. `f` must not touch any Ruby object.
+fn without_gvl<F, R>(f: F) -> R
+where
+    F: FnOnce() -> R,
+{
+    struct Data<F, R> {
+        func: Option<F>,
+        result: Option<std::thread::Result<R>>,
+    }
+
+    unsafe extern "C" fn call<F, R>(ptr: *mut c_void) -> *mut c_void
+    where
+        F: FnOnce() -> R,
+    {
+        let data = &mut *(ptr as *mut Data<F, R>);
+        let func = data.func.take().unwrap();
+        data.result = Some(catch_unwind(AssertUnwindSafe(func)));
+        std::ptr::null_mut()
+    }
+
+    let mut data = Data {
+        func: Some(f),
+        result: None,
+    };
+    unsafe {
+        rb_sys::rb_thread_call_without_gvl(
+            Some(call::<F, R>),
+            &mut data as *mut Data<F, R> as *mut c_void,
+            None,
+            std::ptr::null_mut(),
+        );
+    }
+    match data.result.expect("callback was not called") {
+        Ok(r) => r,
+        Err(panic) => resume_unwind(panic),
+    }
+}
+
+fn swaps_dimensions(orientation: Orientation) -> bool {
+    matches!(
+        orientation,
+        Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH
+    )
+}
+
+fn parse_color(color: &[u8]) -> Result<Rgba<u8>, Error> {
+    match *color {
+        [l] => Ok(Rgba([l, l, l, 255])),
+        [l, a] => Ok(Rgba([l, l, l, a])),
+        [r, g, b] => Ok(Rgba([r, g, b, 255])),
+        [r, g, b, a] => Ok(Rgba([r, g, b, a])),
+        _ => Err(arg_error("color must have 1 to 4 components")),
+    }
+}
+
+#[derive(magnus::TypedData)]
+#[magnus(class = "RustyImage::Image", free_immediately, size)]
+struct Image {
+    inner: DynamicImage,
+}
+
+impl Image {
+    fn wrap(inner: DynamicImage) -> Self {
+        Image { inner }
+    }
+
+    /// Image.open(path, autorot) -- decodes the file. The format is detected
+    /// from the content. When `autorot` is true, EXIF orientation is applied.
+    fn open(path: String, autorot: bool) -> Result<Self, Error> {
+        let result = without_gvl(|| -> image::ImageResult<DynamicImage> {
+            let mut decoder = ImageReader::open(&path)?
+                .with_guessed_format()?
+                .into_decoder()?;
+            let orientation = decoder.orientation()?;
+            let mut img = DynamicImage::from_decoder(decoder)?;
+            if autorot {
+                img.apply_orientation(orientation);
+            }
+            Ok(img)
+        });
+        result
+            .map(Image::wrap)
+            .map_err(|e| error(format!("failed to load {path}: {e}")))
+    }
+
+    /// Image.dimensions(path) -- reads only the header and returns
+    /// [width, height] (after applying EXIF orientation).
+    fn dimensions(path: String) -> Result<(u32, u32), Error> {
+        let result = without_gvl(|| -> image::ImageResult<(u32, u32)> {
+            let mut decoder = ImageReader::open(&path)?
+                .with_guessed_format()?
+                .into_decoder()?;
+            let (w, h) = decoder.dimensions();
+            let orientation = decoder.orientation()?;
+            Ok(if swaps_dimensions(orientation) { (h, w) } else { (w, h) })
+        });
+        result.map_err(|e| error(format!("failed to read {path}: {e}")))
+    }
+
+    /// Image.new(width, height, color) -- creates a solid image.
+    fn new(width: u32, height: u32, color: Vec<u8>) -> Result<Self, Error> {
+        if width == 0 || height == 0 {
+            return Err(arg_error("width and height must be positive"));
+        }
+        let c = parse_color(&color)?;
+        let img = if c[3] == 255 {
+            DynamicImage::ImageRgb8(RgbImage::from_pixel(width, height, Rgb([c[0], c[1], c[2]])))
+        } else {
+            DynamicImage::ImageRgba8(RgbaImage::from_pixel(width, height, c))
+        };
+        Ok(Image::wrap(img))
+    }
+
+    fn width(&self) -> u32 {
+        self.inner.width()
+    }
+
+    fn height(&self) -> u32 {
+        self.inner.height()
+    }
+
+    fn has_alpha(&self) -> bool {
+        self.inner.color().has_alpha()
+    }
+
+    /// Returns the pixel at (x, y) as [r, g, b, a].
+    fn pixel(&self, x: u32, y: u32) -> Result<Vec<u8>, Error> {
+        if x >= self.inner.width() || y >= self.inner.height() {
+            return Err(arg_error("coordinates out of bounds"));
+        }
+        Ok(self.inner.get_pixel(x, y).0.to_vec())
+    }
+
+    /// Resizes to exactly width x height. Large reductions are done in two
+    /// steps (fast box-filter shrink, then Lanczos3) for speed.
+    fn resize(&self, width: u32, height: u32) -> Result<Self, Error> {
+        if width == 0 || height == 0 {
+            return Err(arg_error("width and height must be positive"));
+        }
+        let img = &self.inner;
+        let out = without_gvl(|| {
+            if img.width() >= width * 4 && img.height() >= height * 4 {
+                img.thumbnail_exact(width * 2, height * 2)
+                    .resize_exact(width, height, FilterType::Lanczos3)
+            } else {
+                img.resize_exact(width, height, FilterType::Lanczos3)
+            }
+        });
+        Ok(Image::wrap(out))
+    }
+
+    fn crop(&self, left: u32, top: u32, width: u32, height: u32) -> Result<Self, Error> {
+        if width == 0 || height == 0 {
+            return Err(arg_error("width and height must be positive"));
+        }
+        if left.checked_add(width).is_none_or(|r| r > self.inner.width())
+            || top.checked_add(height).is_none_or(|b| b > self.inner.height())
+        {
+            return Err(arg_error("crop area is outside of the image"));
+        }
+        Ok(Image::wrap(self.inner.crop_imm(left, top, width, height)))
+    }
+
+    /// Places the image on a canvas of width x height filled with `color`,
+    /// with its top-left corner at (left, top).
+    fn embed(&self, width: u32, height: u32, left: i64, top: i64, color: Vec<u8>) -> Result<Self, Error> {
+        if width == 0 || height == 0 {
+            return Err(arg_error("width and height must be positive"));
+        }
+        let c = parse_color(&color)?;
+        let img = &self.inner;
+        let out = without_gvl(|| {
+            if c[3] == 255 && !img.color().has_alpha() {
+                let mut canvas = RgbImage::from_pixel(width, height, Rgb([c[0], c[1], c[2]]));
+                image::imageops::replace(&mut canvas, &img.to_rgb8(), left, top);
+                DynamicImage::ImageRgb8(canvas)
+            } else {
+                let mut canvas = RgbaImage::from_pixel(width, height, c);
+                image::imageops::replace(&mut canvas, &img.to_rgba8(), left, top);
+                DynamicImage::ImageRgba8(canvas)
+            }
+        });
+        Ok(Image::wrap(out))
+    }
+
+    fn rotate90(&self) -> Self {
+        Image::wrap(self.inner.rotate90())
+    }
+
+    fn rotate180(&self) -> Self {
+        Image::wrap(self.inner.rotate180())
+    }
+
+    fn rotate270(&self) -> Self {
+        Image::wrap(self.inner.rotate270())
+    }
+
+    fn flip_horizontal(&self) -> Self {
+        Image::wrap(self.inner.fliph())
+    }
+
+    fn flip_vertical(&self) -> Self {
+        Image::wrap(self.inner.flipv())
+    }
+
+    fn grayscale(&self) -> Self {
+        Image::wrap(self.inner.grayscale())
+    }
+
+    fn blur(&self, sigma: f32) -> Result<Self, Error> {
+        if sigma <= 0.0 {
+            return Err(arg_error("sigma must be positive"));
+        }
+        let img = &self.inner;
+        Ok(Image::wrap(without_gvl(|| img.fast_blur(sigma))))
+    }
+
+    fn sharpen(&self, sigma: f32, threshold: i32) -> Result<Self, Error> {
+        if sigma <= 0.0 {
+            return Err(arg_error("sigma must be positive"));
+        }
+        let img = &self.inner;
+        Ok(Image::wrap(without_gvl(|| img.unsharpen(sigma, threshold))))
+    }
+
+    /// Writes the image to `path` in `format` ("jpg", "jpeg", "png", "gif"
+    /// or "webp"). `quality` (1-100) is used only for JPEG.
+    fn write(&self, path: String, format: String, quality: Option<u8>) -> Result<(), Error> {
+        let format = format.to_ascii_lowercase();
+        if !matches!(format.as_str(), "jpg" | "jpeg" | "png" | "gif" | "webp") {
+            return Err(error(format!("unsupported output format: {format}")));
+        }
+        let quality = quality.unwrap_or(75).clamp(1, 100);
+        let img = &self.inner;
+        let result = without_gvl(|| -> image::ImageResult<()> {
+            let mut w = BufWriter::new(File::create(&path)?);
+            match format.as_str() {
+                "jpg" | "jpeg" => {
+                    flatten(img).write_with_encoder(JpegEncoder::new_with_quality(&mut w, quality))?
+                }
+                "png" => match img {
+                    DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_) => {
+                        DynamicImage::ImageRgba16(img.to_rgba16())
+                            .write_with_encoder(PngEncoder::new(&mut w))?
+                    }
+                    _ => img.write_with_encoder(PngEncoder::new(&mut w))?,
+                },
+                "gif" => {
+                    let mut encoder = GifEncoder::new(&mut w);
+                    encoder.encode_frame(image::Frame::new(img.to_rgba8()))?;
+                }
+                "webp" => {
+                    let converted = if img.color().has_alpha() {
+                        DynamicImage::ImageRgba8(img.to_rgba8())
+                    } else {
+                        DynamicImage::ImageRgb8(img.to_rgb8())
+                    };
+                    converted.write_with_encoder(WebPEncoder::new_lossless(&mut w))?
+                }
+                _ => unreachable!(),
+            }
+            use std::io::Write;
+            w.flush()?;
+            Ok(())
+        });
+        result.map_err(|e| error(format!("failed to save {path}: {e}")))
+    }
+}
+
+/// Converts to 8-bit RGB, compositing any transparency over white.
+fn flatten(img: &DynamicImage) -> DynamicImage {
+    if !img.color().has_alpha() {
+        return DynamicImage::ImageRgb8(img.to_rgb8());
+    }
+    let rgba = img.to_rgba8();
+    let rgb = RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let Rgba([r, g, b, a]) = *rgba.get_pixel(x, y);
+        let blend = |c: u8| ((c as u32 * a as u32 + 255 * (255 - a as u32) + 127) / 255) as u8;
+        Rgb([blend(r), blend(g), blend(b)])
+    });
+    DynamicImage::ImageRgb8(rgb)
+}
+
+impl magnus::DataTypeFunctions for Image {
+    fn size(&self) -> usize {
+        std::mem::size_of::<Self>() + self.inner.as_bytes().len()
+    }
 }
 
 #[magnus::init]
 fn init(ruby: &Ruby) -> Result<(), Error> {
     let module = ruby.define_module("RustyImage")?;
-    module.define_singleton_method("hello", function!(hello, 1))?;
+    module.define_error("Error", ruby.exception_standard_error())?;
+
+    let class = module.define_class("Image", ruby.class_object())?;
+    class.define_singleton_method("open", function!(Image::open, 2))?;
+    class.define_singleton_method("dimensions", function!(Image::dimensions, 1))?;
+    class.define_singleton_method("new", function!(Image::new, 3))?;
+    class.define_method("width", method!(Image::width, 0))?;
+    class.define_method("height", method!(Image::height, 0))?;
+    class.define_method("has_alpha?", method!(Image::has_alpha, 0))?;
+    class.define_method("pixel", method!(Image::pixel, 2))?;
+    class.define_method("resize", method!(Image::resize, 2))?;
+    class.define_method("crop", method!(Image::crop, 4))?;
+    class.define_method("embed", method!(Image::embed, 5))?;
+    class.define_method("rotate90", method!(Image::rotate90, 0))?;
+    class.define_method("rotate180", method!(Image::rotate180, 0))?;
+    class.define_method("rotate270", method!(Image::rotate270, 0))?;
+    class.define_method("flip_horizontal", method!(Image::flip_horizontal, 0))?;
+    class.define_method("flip_vertical", method!(Image::flip_vertical, 0))?;
+    class.define_method("grayscale", method!(Image::grayscale, 0))?;
+    class.define_method("blur", method!(Image::blur, 1))?;
+    class.define_method("sharpen", method!(Image::sharpen, 2))?;
+    class.define_method("_write", method!(Image::write, 3))?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use rb_sys_test_helpers::ruby_test;
-    use super::hello;
-
-    #[ruby_test]
-    fn test_hello() {
-        assert_eq!("Hello world, from Rust!", hello("world".to_string()));
-    }
 }

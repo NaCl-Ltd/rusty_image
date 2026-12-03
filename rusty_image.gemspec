@@ -8,8 +8,8 @@ Gem::Specification.new do |spec|
   spec.authors = ["Yutaka HARA"]
   spec.email = ["yutaka.hara+github@gmail.com"]
 
-  spec.summary = "TODO: Write a short summary, because RubyGems requires one."
-  spec.description = "TODO: Write a longer description or delete this line."
+  spec.summary = "Lightweight image processing for Ruby, powered by the Rust image crate"
+  spec.description = "An image processing library that does not depend on ImageMagick or libvips. Works as an ImageProcessing adapter and as an Active Storage variant processor."
   spec.homepage = "https://github.com/naclyhara/rusty_image"
   spec.license = "MIT"
   spec.required_ruby_version = ">= 3.2.0"

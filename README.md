@@ -1,38 +1,81 @@
 # RustyImage
 
-TODO: Delete this and the text below, and describe your gem
+A lightweight image processing gem that does **not** depend on ImageMagick or libvips.
+Image decoding, encoding and processing are implemented in Rust with the [image](https://crates.io/crates/image) crate.
 
-Welcome to your new gem! In this directory, you'll find the files you need to be able to package up your Ruby library into a gem. Put your Ruby code in the file `lib/rusty_image`. To experiment with that code, run `bin/console` for an interactive prompt.
+- Works as an adapter for [image_processing](https://github.com/janko/image_processing) (`ImageProcessing::RustyImage`)
+- Works as a variant processor for Rails Active Storage
+
+Only common web formats are supported:
+
+| Format | Read | Write |
+| ------ | ---- | ----- |
+| JPEG   | ✓    | ✓ (alpha is flattened onto white) |
+| PNG    | ✓    | ✓ |
+| GIF    | ✓ (first frame) | ✓ (single frame) |
+| WebP   | ✓    | ✓ (lossless only; `quality` is ignored) |
+
+Metadata (EXIF etc.) is never written. EXIF orientation is applied when loading.
 
 ## Installation
 
-TODO: Replace `UPDATE_WITH_YOUR_GEM_NAME_IMMEDIATELY_AFTER_RELEASE_TO_RUBYGEMS_ORG` with your gem name right after releasing it to RubyGems.org. Please do not do it earlier due to security reasons. Alternatively, replace this section with instructions to install your gem from git if you don't plan to release to RubyGems.org.
-
-Install the gem and add to the application's Gemfile by executing:
-
 ```bash
-bundle add UPDATE_WITH_YOUR_GEM_NAME_IMMEDIATELY_AFTER_RELEASE_TO_RUBYGEMS_ORG
+bundle add rusty_image
 ```
 
-If bundler is not being used to manage dependencies, install the gem by executing:
-
-```bash
-gem install UPDATE_WITH_YOUR_GEM_NAME_IMMEDIATELY_AFTER_RELEASE_TO_RUBYGEMS_ORG
-```
+Building the gem requires a Rust toolchain and libclang (e.g. `apt install libclang-dev`).
 
 ## Usage
 
-TODO: Write usage instructions here
+### ImageProcessing
+
+```ruby
+require "image_processing/rusty_image"
+
+thumbnail = ImageProcessing::RustyImage
+  .source("photo.jpg")
+  .resize_to_limit(800, 800)
+  .convert("webp")
+  .call # => #<Tempfile ...>
+```
+
+Supported operations:
+
+- `resize_to_limit(width, height)`, `resize_to_fit(width, height)` (either dimension can be `nil`)
+- `resize_to_fill(width, height, gravity: "centre")`
+- `resize_and_pad(width, height, gravity: "centre", background: nil, alpha: nil)`
+  (`background` is `[r, g, b(, a)]`, `"#rrggbb"`, `"white"`, `"black"` or `"transparent"`)
+- `resize_to_cover(width, height)`
+- `rotate(degrees)` (multiples of 90 only), `crop(left, top, width, height)`, `flip(:horizontal | :vertical)`
+- `grayscale`, `blur(sigma)`, `sharpen(sigma = 1.0, threshold = 0)`, `strip` (no-op)
+- resize operations accept `sharpen: true`
+- `saver(quality: 85)` sets JPEG quality (default 75); `loader(autorot: false)` disables auto-rotation
+
+### Active Storage
+
+```ruby
+# config/application.rb
+config.active_storage.variant_processor = :rusty_image
+```
+
+`image_processing` must also be in your Gemfile (Rails apps include it by default).
+Variants are generated with `ImageProcessing::RustyImage`, and image width/height are analyzed with RustyImage.
+
+### Low-level API
+
+```ruby
+image = RustyImage::Image.open("photo.jpg")
+image.resize(200, 100).grayscale.write("out.png")
+```
+
+Heavy operations release the GVL, so they can run in parallel in multithreaded servers.
 
 ## Development
 
-After checking out the repo, run `bin/setup` to install dependencies. Then, run `rake spec` to run the tests. You can also run `bin/console` for an interactive prompt that will allow you to experiment.
-
-To install this gem onto your local machine, run `bundle exec rake install`. To release a new version, update the version number in `version.rb`, and then run `bundle exec rake release`, which will create a git tag for the version, push git commits and the created tag, and push the `.gem` file to [rubygems.org](https://rubygems.org).
-
-## Contributing
-
-Bug reports and pull requests are welcome on GitHub at https://github.com/naclyhara/rusty_image.
+```bash
+bin/setup
+bundle exec rake # compile and run specs
+```
 
 ## License
 
