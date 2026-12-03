@@ -10,4 +10,8 @@ gem "rake", "~> 13.0"
 
 gem "rake-compiler"
 
-gem "rspec", "~> 3.0"
+group :test do
+  gem "rails"
+  gem "image_processing"
+  gem "rspec", "~> 3.0"
+end
