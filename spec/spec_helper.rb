@@ -2,6 +2,7 @@
 
 require "rusty_image"
 require "tmpdir"
+require "zlib"
 
 module ImageHelpers
   def tmpdir
@@ -31,6 +32,37 @@ module ImageHelpers
     app1 = "\xFF\xE1".b + [payload.bytesize + 2].pack("n") + payload
     path = File.join(tmpdir, name)
     File.binwrite(path, data.byteslice(0, 2) + app1 + data.byteslice(2..))
+    path
+  end
+
+  # The Display P3 profile, as moxcms encodes ColorProfile::new_display_p3.
+  def display_p3_icc
+    File.binread(File.join(__dir__, "fixtures", "display-p3.icc"))
+  end
+
+  # Writes a solid RGB PNG of the given bit depth (8 or 16; the color is
+  # given in 8 bits either way) with the ICC profile in an iCCP chunk.
+  def png_with_icc(name, rgb, icc, depth: 8, width: 4, height: 4)
+    chunk = ->(type, data) { [data.bytesize].pack("N") + type + data + [Zlib.crc32(type + data)].pack("N") }
+    pixel = depth == 16 ? rgb.map { _1 * 257 }.pack("n*") : rgb.pack("C*")
+    raw = ("\0".b + pixel * width) * height
+    png = "\x89PNG\r\n\x1a\n".b +
+          chunk.("IHDR", [width, height, depth, 2, 0, 0, 0].pack("NNCCCCC")) +
+          chunk.("iCCP", "P3\0\0".b + Zlib::Deflate.deflate(icc)) +
+          chunk.("IDAT", Zlib::Deflate.deflate(raw)) +
+          chunk.("IEND", "".b)
+    path = File.join(tmpdir, name)
+    File.binwrite(path, png)
+    path
+  end
+
+  # Writes a solid JPEG with the ICC profile in an APP2 segment.
+  def jpeg_with_icc(name, rgb, icc)
+    data = File.binread(fixture("plain-#{name}", width: 8, height: 8, color: rgb))
+    payload = "ICC_PROFILE\0".b + [1, 1].pack("CC") + icc
+    app2 = "\xFF\xE2".b + [payload.bytesize + 2].pack("n") + payload
+    path = File.join(tmpdir, name)
+    File.binwrite(path, data.byteslice(0, 2) + app2 + data.byteslice(2..))
     path
   end
 

@@ -27,12 +27,13 @@ module ImageProcessing
       accumulator :image, ::RustyImage::Image
 
       # Loads the image. Images are auto-rotated according to EXIF orientation
-      # unless +autorot: false+ is given. Other loader options (e.g. +page+,
+      # unless +autorot: false+ is given, and converted from their ICC profile
+      # to sRGB unless +srgb: false+ is given. Other loader options (e.g. +page+,
       # passed by Active Storage) are ignored.
-      def self.load_image(path_or_image, autorot: true, **_options)
+      def self.load_image(path_or_image, autorot: true, srgb: true, **_options)
         return path_or_image if path_or_image.is_a?(::RustyImage::Image)
 
-        ::RustyImage::Image.open(path_or_image, autorot: autorot)
+        ::RustyImage::Image.open(path_or_image, autorot: autorot, srgb: srgb)
       end
 
       # Saves the image. +quality+ is used for JPEG. Other saver options are

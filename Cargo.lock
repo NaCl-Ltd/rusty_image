@@ -427,6 +427,7 @@ dependencies = [
  "blurhash",
  "image",
  "magnus",
+ "moxcms",
  "rb-sys",
  "rb-sys-env",
  "rb-sys-test-helpers",

@@ -15,7 +15,7 @@ Only common web formats are supported:
 | GIF    | ✓ (first frame) | ✓ (single frame) |
 | WebP   | ✓    | ✓ (lossless only; `quality` is ignored) |
 
-Metadata (EXIF etc.) is never written. EXIF orientation is applied when loading.
+Metadata (EXIF, ICC profiles etc.) is never written. EXIF orientation is applied when loading, and colors are converted from the embedded ICC profile to sRGB (with [moxcms](https://crates.io/crates/moxcms)), so that images look the same without their profile.
 
 ## Installation
 
@@ -49,7 +49,7 @@ Supported operations:
 - `rotate(degrees)` (multiples of 90 only), `crop(left, top, width, height)`, `flip(:horizontal | :vertical)`
 - `grayscale`, `blur(sigma)`, `sharpen(sigma = 1.0, threshold = 0)`, `strip` (no-op)
 - resize operations accept `sharpen: true`
-- `saver(quality: 85)` sets JPEG quality (default 75); `loader(autorot: false)` disables auto-rotation
+- `saver(quality: 85)` sets JPEG quality (default 75); `loader(autorot: false)` disables auto-rotation, `loader(srgb: false)` disables the conversion to sRGB
 
 ### Active Storage
 

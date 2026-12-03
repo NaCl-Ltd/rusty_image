@@ -80,6 +80,52 @@ fn swaps_dimensions(orientation: Orientation) -> bool {
     )
 }
 
+/// Converts the pixels from the colors of the ICC profile to sRGB, so that
+/// they look the same once the profile is gone (it is never written). A
+/// profile that cannot be read or is not an RGB one is ignored: the image is
+/// then taken as sRGB, which is what a browser does with an untagged image.
+/// CMYK images are already decoded to RGB, and gray ones are left as they
+/// are.
+fn to_srgb(img: &mut DynamicImage, icc: &[u8]) {
+    use moxcms::{ColorProfile, DataColorSpace, Layout, TransformExecutor, TransformOptions};
+
+    fn apply<T: Copy + Default>(
+        transform: Result<std::sync::Arc<dyn TransformExecutor<T> + Send + Sync>, moxcms::CmsError>,
+        samples: &mut [T],
+    ) {
+        let Ok(transform) = transform else {
+            return;
+        };
+        let mut out = vec![T::default(); samples.len()];
+        if transform.transform(samples, &mut out).is_ok() {
+            samples.copy_from_slice(&out);
+        }
+    }
+
+    let Ok(source) = ColorProfile::new_from_slice(icc) else {
+        return;
+    };
+    if source.color_space != DataColorSpace::Rgb {
+        return;
+    }
+    let srgb = ColorProfile::new_srgb();
+    let options = TransformOptions::default();
+    let t8 = |layout| source.create_transform_8bit(layout, &srgb, layout, options);
+    let t16 = |layout| source.create_transform_16bit(layout, &srgb, layout, options);
+    match img {
+        DynamicImage::ImageRgb8(buf) => apply(t8(Layout::Rgb), buf),
+        DynamicImage::ImageRgba8(buf) => apply(t8(Layout::Rgba), buf),
+        DynamicImage::ImageRgb16(buf) => apply(t16(Layout::Rgb), buf),
+        DynamicImage::ImageRgba16(buf) => apply(t16(Layout::Rgba), buf),
+        DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_) => {
+            let mut rgba = img.to_rgba16();
+            apply(t16(Layout::Rgba), &mut rgba);
+            *img = DynamicImage::ImageRgba16(rgba);
+        }
+        _ => {}
+    }
+}
+
 fn parse_color(color: &[u8]) -> Result<Rgba<u8>, Error> {
     match *color {
         [l] => Ok(Rgba([l, l, l, 255])),
@@ -101,15 +147,21 @@ impl Image {
         Image { inner }
     }
 
-    /// Image.open(path, autorot) -- decodes the file. The format is detected
-    /// from the content. When `autorot` is true, EXIF orientation is applied.
-    fn open(path: String, autorot: bool) -> Result<Self, Error> {
+    /// Image.open(path, autorot, srgb) -- decodes the file. The format is
+    /// detected from the content. When `autorot` is true, EXIF orientation is
+    /// applied. When `srgb` is true, the colors are converted from the
+    /// embedded ICC profile, if any, to sRGB.
+    fn open(path: String, autorot: bool, srgb: bool) -> Result<Self, Error> {
         let result = without_gvl(|| -> image::ImageResult<DynamicImage> {
             let mut decoder = ImageReader::open(&path)?
                 .with_guessed_format()?
                 .into_decoder()?;
             let orientation = decoder.orientation()?;
+            let icc_profile = if srgb { decoder.icc_profile()? } else { None };
             let mut img = DynamicImage::from_decoder(decoder)?;
+            if let Some(icc) = icc_profile {
+                to_srgb(&mut img, &icc);
+            }
             if autorot {
                 img.apply_orientation(orientation);
             }
@@ -354,7 +406,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     module.define_error("Error", ruby.exception_standard_error())?;
 
     let class = module.define_class("Image", ruby.class_object())?;
-    class.define_singleton_method("open", function!(Image::open, 2))?;
+    class.define_singleton_method("open", function!(Image::open, 3))?;
     class.define_singleton_method("dimensions", function!(Image::dimensions, 1))?;
     class.define_singleton_method("new", function!(Image::new, 3))?;
     class.define_method("width", method!(Image::width, 0))?;

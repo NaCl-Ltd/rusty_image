@@ -69,6 +69,40 @@ RSpec.describe RustyImage::Image do
     expect(color_close?(image.pixel(200, 150), [10, 20, 30], 2)).to be true
   end
 
+  describe "ICC profiles" do
+    # Display P3 (200, 100, 50) is about (215, 93, 31) in sRGB.
+    p3 = [200, 100, 50]
+    srgb = [215, 93, 31]
+
+    it "converts an 8-bit PNG to sRGB" do
+      path = png_with_icc("p3.png", p3, display_p3_icc)
+      expect(color_close?(described_class.open(path).pixel(1, 1), srgb, 2)).to be true
+      expect(described_class.open(path, srgb: false).pixel(1, 1)).to eq [*p3, 255]
+    end
+
+    it "converts a 16-bit PNG to sRGB" do
+      path = png_with_icc("p3-16.png", p3, display_p3_icc, depth: 16)
+      expect(color_close?(described_class.open(path).pixel(1, 1), srgb, 2)).to be true
+    end
+
+    it "converts a JPEG to sRGB" do
+      path = jpeg_with_icc("p3.jpg", p3, display_p3_icc)
+      expect(color_close?(described_class.open(path).pixel(1, 1), srgb, 4)).to be true
+      expect(color_close?(described_class.open(path, srgb: false).pixel(1, 1), p3, 4)).to be true
+    end
+
+    it "ignores a profile that cannot be read" do
+      path = png_with_icc("broken.png", p3, "not a profile")
+      expect(described_class.open(path).pixel(1, 1)).to eq [*p3, 255]
+    end
+
+    it "does not write the profile" do
+      path = File.join(tmpdir, "out.png")
+      described_class.open(png_with_icc("p3.png", p3, display_p3_icc)).write(path)
+      expect(File.binread(path)).not_to include("iCCP")
+    end
+  end
+
   describe "#blurhash" do
     base83 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~"
     decode = ->(s) { s.each_char.reduce(0) { |n, c| n * 83 + base83.index(c) } }

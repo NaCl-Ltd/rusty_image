@@ -10,7 +10,7 @@ module RustyImage
   # An immutable decoded image. Every operation returns a new Image.
   #
   # Methods implemented in Rust:
-  #   Image.open(path, autorot)       # decode a file (format detected from content)
+  #   Image.open(path, autorot, srgb) # decode a file (format detected from content)
   #   Image.dimensions(path)          # [width, height] read from the header only
   #   Image.new(width, height, color) # solid image; color is [r, g, b(, a)]
   #   #width, #height, #has_alpha?, #pixel(x, y)
@@ -23,8 +23,11 @@ module RustyImage
       alias_method :_open, :open
       private :_open
 
-      def open(path, autorot: true)
-        _open(path.to_s, autorot)
+      # Decodes the file at +path+. EXIF orientation is applied unless
+      # +autorot: false+, and colors are converted from the embedded ICC
+      # profile to sRGB unless +srgb: false+.
+      def open(path, autorot: true, srgb: true)
+        _open(path.to_s, autorot, srgb)
       end
 
       alias_method :_dimensions, :dimensions
