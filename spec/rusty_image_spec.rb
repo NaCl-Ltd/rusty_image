@@ -68,4 +68,32 @@ RSpec.describe RustyImage::Image do
     expect(image.size).to eq [400, 300]
     expect(color_close?(image.pixel(200, 150), [10, 20, 30], 2)).to be true
   end
+
+  describe "#blurhash" do
+    base83 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~"
+    decode = ->(s) { s.each_char.reduce(0) { |n, c| n * 83 + base83.index(c) } }
+
+    it "encodes the size and the average color" do
+      hash = described_class.new(800, 600, [255, 0, 0]).blurhash
+      # 1 char of size flag, 1 of max AC, 4 of DC and 2 per AC component.
+      expect(hash.length).to eq 4 + 2 * 4 * 3
+      expect(decode.(hash[0])).to eq (4 - 1) + (3 - 1) * 9
+      dc = decode.(hash[2, 4])
+      # The crate converts from linear light with an approximation.
+      expect(color_close?([dc >> 16, (dc >> 8) & 0xff, dc & 0xff], [255, 0, 0], 2)).to be true
+    end
+
+    it "takes the number of components" do
+      image = described_class.open(fixture("a.png"))
+      expect(image.blurhash(x_components: 1, y_components: 1).length).to eq 6
+      expect(image.blurhash(x_components: 9, y_components: 9).length).to eq 4 + 2 * 81
+      expect(image.blurhash).not_to eq described_class.new(40, 20, [255, 0, 0]).blurhash
+    end
+
+    it "rejects components outside 1 to 9" do
+      image = described_class.new(2, 2, [0, 0, 0])
+      expect { image.blurhash(x_components: 0) }.to raise_error(ArgumentError)
+      expect { image.blurhash(y_components: 10) }.to raise_error(ArgumentError)
+    end
+  end
 end

@@ -260,6 +260,30 @@ impl Image {
         Ok(Image::wrap(without_gvl(|| img.unsharpen(sigma, threshold))))
     }
 
+    /// Returns the BlurHash of the image with `x` by `y` components (1-9
+    /// each). It is computed on a copy no larger than 64 px on its longer
+    /// side: a few components need no detail, and the cost of encoding grows
+    /// with the number of pixels.
+    fn blurhash(&self, x: u32, y: u32) -> Result<String, Error> {
+        if !(1..=9).contains(&x) || !(1..=9).contains(&y) {
+            return Err(arg_error("components must be between 1 and 9"));
+        }
+        let img = &self.inner;
+        let result = without_gvl(|| {
+            let (width, height) = img.dimensions();
+            let scale = f64::min(1.0, 64.0 / f64::from(width.max(height)));
+            let w = ((f64::from(width) * scale).round() as u32).max(1);
+            let h = ((f64::from(height) * scale).round() as u32).max(1);
+            let small = if (w, h) == (width, height) {
+                img.to_rgba8()
+            } else {
+                img.resize_exact(w, h, FilterType::Triangle).to_rgba8()
+            };
+            blurhash::encode(x, y, w, h, small.as_raw())
+        });
+        result.map_err(|e| error(format!("failed to compute blurhash: {e:?}")))
+    }
+
     /// Writes the image to `path` in `format` ("jpg", "jpeg", "png", "gif"
     /// or "webp"). `quality` (1-100) is used only for JPEG.
     fn write(&self, path: String, format: String, quality: Option<u8>) -> Result<(), Error> {
@@ -348,6 +372,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     class.define_method("grayscale", method!(Image::grayscale, 0))?;
     class.define_method("blur", method!(Image::blur, 1))?;
     class.define_method("sharpen", method!(Image::sharpen, 2))?;
+    class.define_method("_blurhash", method!(Image::blurhash, 2))?;
     class.define_method("_write", method!(Image::write, 3))?;
     Ok(())
 }

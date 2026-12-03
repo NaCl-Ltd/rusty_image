@@ -66,6 +66,7 @@ Variants are generated with `ImageProcessing::RustyImage`, and image width/heigh
 ```ruby
 image = RustyImage::Image.open("photo.jpg")
 image.resize(200, 100).grayscale.write("out.png")
+image.blurhash # => "LEHV6nWB2yk8pyo0adR*.7kCMdnj" (4 x 3 components by default)
 ```
 
 Heavy operations release the GVL, so they can run in parallel in multithreaded servers.

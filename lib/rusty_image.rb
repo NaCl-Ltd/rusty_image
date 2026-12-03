@@ -48,6 +48,15 @@ module RustyImage
     end
     private :_write
 
+    # Returns the BlurHash (https://blurha.sh) of the image, a short string
+    # that clients draw as a blurred placeholder while the image loads.
+    # +x_components+ and +y_components+ (1-9) set how much detail it keeps;
+    # 4 x 3 is what Mastodon uses.
+    def blurhash(x_components: 4, y_components: 3)
+      _blurhash(Integer(x_components), Integer(y_components))
+    end
+    private :_blurhash
+
     def size
       [width, height]
     end
