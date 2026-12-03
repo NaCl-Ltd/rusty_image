@@ -49,7 +49,7 @@ Supported operations:
 - `rotate(degrees)` (multiples of 90 only), `crop(left, top, width, height)`, `flip(:horizontal | :vertical)`
 - `grayscale`, `blur(sigma)`, `sharpen(sigma = 1.0, threshold = 0)`, `strip` (no-op)
 - resize operations accept `sharpen: true`
-- `saver(quality: 85)` sets JPEG quality (default 75); `loader(autorot: false)` disables auto-rotation, `loader(srgb: false)` disables the conversion to sRGB
+- `saver(quality: 85)` sets JPEG quality (default 75); `loader(autorot: false)` disables auto-rotation, `loader(srgb: false)` disables the conversion to sRGB, `loader(max_pixels: 40_000_000, max_memory: 256 * 1024 * 1024)` limits the decoded image
 
 ### Active Storage
 
@@ -67,6 +67,10 @@ Variants are generated with `ImageProcessing::RustyImage`, and image width/heigh
 image = RustyImage::Image.open("photo.jpg")
 image.resize(200, 100).grayscale.write("out.png")
 image.blurhash # => "LEHV6nWB2yk8pyo0adR*.7kCMdnj" (4 x 3 components by default)
+
+# Refuse images over the limits before decoding their pixels
+RustyImage::Image.open(path, max_pixels: 40_000_000, max_memory: 256 * 1024 * 1024)
+# => raises RustyImage::LimitError (a RustyImage::Error) when over
 ```
 
 Heavy operations release the GVL, so they can run in parallel in multithreaded servers.

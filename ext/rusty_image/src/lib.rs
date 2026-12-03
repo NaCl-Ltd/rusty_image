@@ -10,7 +10,8 @@ use image::codecs::webp::WebPEncoder;
 use image::imageops::FilterType;
 use image::metadata::Orientation;
 use image::{
-    DynamicImage, GenericImageView, ImageDecoder, ImageReader, Rgb, RgbImage, Rgba, RgbaImage,
+    DynamicImage, GenericImageView, ImageDecoder, ImageReader, Limits, Rgb, RgbImage, Rgba,
+    RgbaImage,
 };
 use magnus::value::Lazy;
 use magnus::{function, method, prelude::*, Error, ExceptionClass, RModule, Ruby};
@@ -24,6 +25,36 @@ static ERROR_CLASS: Lazy<ExceptionClass> = Lazy::new(|ruby| {
 fn error(msg: impl std::fmt::Display) -> Error {
     let ruby = Ruby::get().expect("called from a non-Ruby thread");
     Error::new(ruby.get_inner(&ERROR_CLASS), msg.to_string())
+}
+
+/// `RustyImage::LimitError`, defined in `init`.
+static LIMIT_ERROR_CLASS: Lazy<ExceptionClass> = Lazy::new(|ruby| {
+    let module: RModule = ruby.class_object().const_get("RustyImage").unwrap();
+    module.const_get("LimitError").unwrap()
+});
+
+fn limit_error(msg: impl std::fmt::Display) -> Error {
+    let ruby = Ruby::get().expect("called from a non-Ruby thread");
+    Error::new(ruby.get_inner(&LIMIT_ERROR_CLASS), msg.to_string())
+}
+
+/// Why Image.open failed, told apart so that an image over the limits
+/// raises `RustyImage::LimitError`.
+enum OpenError {
+    Image(image::ImageError),
+    Limit(String),
+}
+
+impl From<image::ImageError> for OpenError {
+    fn from(e: image::ImageError) -> Self {
+        OpenError::Image(e)
+    }
+}
+
+impl From<std::io::Error> for OpenError {
+    fn from(e: std::io::Error) -> Self {
+        OpenError::Image(e.into())
+    }
 }
 
 fn arg_error(msg: impl std::fmt::Display) -> Error {
@@ -147,15 +178,46 @@ impl Image {
         Image { inner }
     }
 
-    /// Image.open(path, autorot, srgb) -- decodes the file. The format is
-    /// detected from the content. When `autorot` is true, EXIF orientation is
-    /// applied. When `srgb` is true, the colors are converted from the
-    /// embedded ICC profile, if any, to sRGB.
-    fn open(path: String, autorot: bool, srgb: bool) -> Result<Self, Error> {
-        let result = without_gvl(|| -> image::ImageResult<DynamicImage> {
-            let mut decoder = ImageReader::open(&path)?
-                .with_guessed_format()?
-                .into_decoder()?;
+    /// Image.open(path, autorot, srgb, max_pixels, max_memory) -- decodes the
+    /// file. The format is detected from the content. When `autorot` is true,
+    /// EXIF orientation is applied. When `srgb` is true, the colors are
+    /// converted from the embedded ICC profile, if any, to sRGB.
+    ///
+    /// The image is refused before its pixels are decoded when it has more
+    /// than `max_pixels` pixels or its decoded buffer would take more than
+    /// `max_memory` bytes (512 MiB when nil), so that a small file that
+    /// expands to a huge image cannot exhaust the memory.
+    fn open(
+        path: String,
+        autorot: bool,
+        srgb: bool,
+        max_pixels: Option<u64>,
+        max_memory: Option<u64>,
+    ) -> Result<Self, Error> {
+        let result = without_gvl(|| -> Result<DynamicImage, OpenError> {
+            let mut reader = ImageReader::open(&path)?.with_guessed_format()?;
+            let mut limits = Limits::default();
+            if let Some(max) = max_memory {
+                limits.max_alloc = Some(max);
+            }
+            let max_alloc = limits.max_alloc;
+            reader.limits(limits);
+            let mut decoder = reader.into_decoder()?;
+            let (width, height) = decoder.dimensions();
+            let pixels = u64::from(width) * u64::from(height);
+            if let Some(max) = max_pixels.filter(|&max| pixels > max) {
+                return Err(OpenError::Limit(format!(
+                    "{width}x{height} is more than {max} pixels"
+                )));
+            }
+            // PNG and GIF check max_alloc themselves, but the JPEG and WebP
+            // decoders do not, so the buffer they will fill is checked here.
+            let bytes = decoder.total_bytes();
+            if let Some(max) = max_alloc.filter(|&max| bytes > max) {
+                return Err(OpenError::Limit(format!(
+                    "{width}x{height} needs {bytes} bytes, more than {max}"
+                )));
+            }
             let orientation = decoder.orientation()?;
             let icc_profile = if srgb { decoder.icc_profile()? } else { None };
             let mut img = DynamicImage::from_decoder(decoder)?;
@@ -167,9 +229,13 @@ impl Image {
             }
             Ok(img)
         });
-        result
-            .map(Image::wrap)
-            .map_err(|e| error(format!("failed to load {path}: {e}")))
+        result.map(Image::wrap).map_err(|e| match e {
+            OpenError::Limit(msg) => limit_error(format!("failed to load {path}: {msg}")),
+            OpenError::Image(image::ImageError::Limits(e)) => {
+                limit_error(format!("failed to load {path}: {e}"))
+            }
+            OpenError::Image(e) => error(format!("failed to load {path}: {e}")),
+        })
     }
 
     /// Image.dimensions(path) -- reads only the header and returns
@@ -403,10 +469,11 @@ impl magnus::DataTypeFunctions for Image {
 #[magnus::init]
 fn init(ruby: &Ruby) -> Result<(), Error> {
     let module = ruby.define_module("RustyImage")?;
-    module.define_error("Error", ruby.exception_standard_error())?;
+    let error = module.define_error("Error", ruby.exception_standard_error())?;
+    module.define_error("LimitError", error)?;
 
     let class = module.define_class("Image", ruby.class_object())?;
-    class.define_singleton_method("open", function!(Image::open, 3))?;
+    class.define_singleton_method("open", function!(Image::open, 5))?;
     class.define_singleton_method("dimensions", function!(Image::dimensions, 1))?;
     class.define_singleton_method("new", function!(Image::new, 3))?;
     class.define_method("width", method!(Image::width, 0))?;

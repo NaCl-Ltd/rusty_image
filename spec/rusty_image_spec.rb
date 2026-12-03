@@ -69,6 +69,38 @@ RSpec.describe RustyImage::Image do
     expect(color_close?(image.pixel(200, 150), [10, 20, 30], 2)).to be true
   end
 
+  describe "limits" do
+    it "refuses more pixels than max_pixels" do
+      path = fixture("a.png", width: 100, height: 100)
+      expect { described_class.open(path, max_pixels: 9_999) }
+        .to raise_error(RustyImage::LimitError, /100x100 is more than 9999 pixels/)
+      expect(described_class.open(path, max_pixels: 10_000).size).to eq [100, 100]
+    end
+
+    %w[png jpg gif webp].each do |format|
+      it "refuses a #{format} that needs more than max_memory" do
+        path = fixture("a.#{format}", width: 100, height: 100)
+        bytes = described_class.open(path).has_alpha? ? 40_000 : 30_000
+        expect { described_class.open(path, max_memory: bytes - 1) }.to raise_error(RustyImage::LimitError)
+        expect(described_class.open(path, max_memory: bytes).size).to eq [100, 100]
+      end
+    end
+
+    it "refuses a JPEG that claims to be huge before decoding it" do
+      # 20000 x 20000 RGB is 1.2 GB, over the 512 MiB default.
+      data = File.binread(fixture("a.jpg", width: 16, height: 16))
+      sof = data.index("\xFF\xC0".b)
+      data[sof + 5, 4] = [20_000, 20_000].pack("nn")
+      path = File.join(tmpdir, "huge.jpg")
+      File.binwrite(path, data)
+      expect { described_class.open(path) }.to raise_error(RustyImage::LimitError, /20000x20000/)
+    end
+
+    it "is a RustyImage::Error" do
+      expect(RustyImage::LimitError.ancestors).to include RustyImage::Error
+    end
+  end
+
   describe "ICC profiles" do
     # Display P3 (200, 100, 50) is about (215, 93, 31) in sRGB.
     p3 = [200, 100, 50]

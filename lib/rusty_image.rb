@@ -4,13 +4,16 @@ require_relative "rusty_image/version"
 require "rusty_image/rusty_image"
 
 module RustyImage
+  # Error is defined by the extension, as is LimitError (an Error raised
+  # when an image is over the limits given to Image.open).
+
   # Output formats supported by Image#write.
   FORMATS = %w[jpg jpeg png gif webp].freeze
 
   # An immutable decoded image. Every operation returns a new Image.
   #
   # Methods implemented in Rust:
-  #   Image.open(path, autorot, srgb) # decode a file (format detected from content)
+  #   Image.open(path, autorot, srgb, max_pixels, max_memory) # decode a file
   #   Image.dimensions(path)          # [width, height] read from the header only
   #   Image.new(width, height, color) # solid image; color is [r, g, b(, a)]
   #   #width, #height, #has_alpha?, #pixel(x, y)
@@ -26,8 +29,13 @@ module RustyImage
       # Decodes the file at +path+. EXIF orientation is applied unless
       # +autorot: false+, and colors are converted from the embedded ICC
       # profile to sRGB unless +srgb: false+.
-      def open(path, autorot: true, srgb: true)
-        _open(path.to_s, autorot, srgb)
+      #
+      # Raises LimitError, before the pixels are decoded, when the image
+      # has more than +max_pixels+ pixels or its decoded pixels would take
+      # more than +max_memory+ bytes (512 MiB by default). The limits are on
+      # the decoded image; operations on it make copies of their own.
+      def open(path, autorot: true, srgb: true, max_pixels: nil, max_memory: nil)
+        _open(path.to_s, autorot, srgb, max_pixels&.then { Integer(_1) }, max_memory&.then { Integer(_1) })
       end
 
       alias_method :_dimensions, :dimensions
