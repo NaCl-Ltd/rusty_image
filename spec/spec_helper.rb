@@ -43,12 +43,20 @@ module ImageHelpers
   # Writes a solid RGB PNG of the given bit depth (8 or 16; the color is
   # given in 8 bits either way) with the ICC profile in an iCCP chunk.
   def png_with_icc(name, rgb, icc, depth: 8, width: 4, height: 4)
+    png(name, Array.new(width * height, rgb), width: width, height: height, depth: depth, icc: icc)
+  end
+
+  # Writes a PNG from rows of pixels given in 8 bits: each pixel is [r, g, b]
+  # or, for RGBA, [r, g, b, a]. With depth: 16 each value is scaled up, so
+  # 255 becomes 65535.
+  def png(name, pixels, width:, height:, depth: 8, icc: nil)
     chunk = ->(type, data) { [data.bytesize].pack("N") + type + data + [Zlib.crc32(type + data)].pack("N") }
-    pixel = depth == 16 ? rgb.map { _1 * 257 }.pack("n*") : rgb.pack("C*")
-    raw = ("\0".b + pixel * width) * height
+    channels = pixels.first.size
+    samples = depth == 16 ? ->(px) { px.map { _1 * 257 }.pack("n*") } : ->(px) { px.pack("C*") }
+    raw = pixels.each_slice(width).map { |row| "\0".b + row.map(&samples).join }.join
     png = "\x89PNG\r\n\x1a\n".b +
-          chunk.("IHDR", [width, height, depth, 2, 0, 0, 0].pack("NNCCCCC")) +
-          chunk.("iCCP", "P3\0\0".b + Zlib::Deflate.deflate(icc)) +
+          chunk.("IHDR", [width, height, depth, channels == 4 ? 6 : 2, 0, 0, 0].pack("NNCCCCC")) +
+          (icc ? chunk.("iCCP", "P3\0\0".b + Zlib::Deflate.deflate(icc)) : "".b) +
           chunk.("IDAT", Zlib::Deflate.deflate(raw)) +
           chunk.("IEND", "".b)
     path = File.join(tmpdir, name)

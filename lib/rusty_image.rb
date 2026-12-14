@@ -16,7 +16,7 @@ module RustyImage
   #   Image.open(path, autorot, srgb, max_pixels, max_memory) # decode a file
   #   Image.dimensions(path)          # [width, height] read from the header only
   #   Image.new(width, height, color) # solid image; color is [r, g, b(, a)]
-  #   #width, #height, #has_alpha?, #pixel(x, y)
+  #   #width, #height, #has_alpha?, #opaque?, #pixel(x, y)
   #   #resize(width, height), #crop(left, top, width, height)
   #   #embed(width, height, left, top, color)
   #   #rotate90, #rotate180, #rotate270, #flip_horizontal, #flip_vertical

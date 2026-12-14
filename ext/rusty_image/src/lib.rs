@@ -274,8 +274,31 @@ impl Image {
         self.inner.height()
     }
 
+    /// Whether the pixel type has an alpha channel, whatever its values.
     fn has_alpha(&self) -> bool {
         self.inner.color().has_alpha()
+    }
+
+    /// Whether every pixel is fully opaque: true when there is no alpha
+    /// channel, or when every alpha value is the maximum. Many opaque
+    /// images, such as screenshots saved as PNG, still come with an alpha
+    /// channel, which `has_alpha?` cannot tell apart from transparency.
+    fn is_opaque(&self) -> bool {
+        fn all_max<T: Copy + PartialEq>(samples: &[T], channels: usize, max: T) -> bool {
+            samples
+                .chunks_exact(channels)
+                .all(|pixel| pixel[channels - 1] == max)
+        }
+
+        let img = &self.inner;
+        without_gvl(|| match img {
+            DynamicImage::ImageLumaA8(buf) => all_max(buf, 2, u8::MAX),
+            DynamicImage::ImageRgba8(buf) => all_max(buf, 4, u8::MAX),
+            DynamicImage::ImageLumaA16(buf) => all_max(buf, 2, u16::MAX),
+            DynamicImage::ImageRgba16(buf) => all_max(buf, 4, u16::MAX),
+            DynamicImage::ImageRgba32F(buf) => buf.pixels().all(|p| p.0[3] >= 1.0),
+            _ => !img.color().has_alpha(),
+        })
     }
 
     /// Returns the pixel at (x, y) as [r, g, b, a].
@@ -479,6 +502,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     class.define_method("width", method!(Image::width, 0))?;
     class.define_method("height", method!(Image::height, 0))?;
     class.define_method("has_alpha?", method!(Image::has_alpha, 0))?;
+    class.define_method("opaque?", method!(Image::is_opaque, 0))?;
     class.define_method("pixel", method!(Image::pixel, 2))?;
     class.define_method("resize", method!(Image::resize, 2))?;
     class.define_method("crop", method!(Image::crop, 4))?;

@@ -68,6 +68,10 @@ image = RustyImage::Image.open("photo.jpg")
 image.resize(200, 100).grayscale.write("out.png")
 image.blurhash # => "LEHV6nWB2yk8pyo0adR*.7kCMdnj" (4 x 3 components by default)
 
+# has_alpha? tells whether there is an alpha channel; opaque? whether every
+# pixel is fully opaque (an RGBA screenshot usually is)
+image.write("out", format: image.opaque? ? "jpg" : "png")
+
 # Refuse images over the limits before decoding their pixels
 RustyImage::Image.open(path, max_pixels: 40_000_000, max_memory: 256 * 1024 * 1024)
 # => raises RustyImage::LimitError (a RustyImage::Error) when over

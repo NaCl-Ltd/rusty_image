@@ -69,6 +69,33 @@ RSpec.describe RustyImage::Image do
     expect(color_close?(image.pixel(200, 150), [10, 20, 30], 2)).to be true
   end
 
+  describe "#opaque?" do
+    it "is true without an alpha channel" do
+      image = described_class.new(4, 4, [10, 20, 30])
+      expect([image.has_alpha?, image.opaque?]).to eq [false, true]
+    end
+
+    it "is true for an alpha channel that is fully opaque" do
+      image = described_class.new(4, 4, [10, 20, 30]).embed(4, 4, 0, 0, [0, 0, 0, 0])
+      expect([image.has_alpha?, image.opaque?]).to eq [true, true]
+    end
+
+    it "is false when a pixel is not fully opaque" do
+      image = described_class.new(3, 4, [10, 20, 30]).embed(4, 4, 0, 0, [0, 0, 0, 254])
+      expect(image.opaque?).to be false
+      expect(described_class.new(4, 4, [10, 20, 30, 0]).opaque?).to be false
+    end
+
+    it "takes the maximum of 16-bit alpha" do
+      opaque = png("opaque16.png", Array.new(4, [10, 20, 30, 255]), width: 2, height: 2, depth: 16)
+      expect(described_class.open(opaque).opaque?).to be true
+      # 254 * 257 is less than the maximum, 65535.
+      pixels = [*Array.new(3, [10, 20, 30, 255]), [10, 20, 30, 254]]
+      translucent = png("translucent16.png", pixels, width: 2, height: 2, depth: 16)
+      expect(described_class.open(translucent).opaque?).to be false
+    end
+  end
+
   describe "limits" do
     it "refuses more pixels than max_pixels" do
       path = fixture("a.png", width: 100, height: 100)
