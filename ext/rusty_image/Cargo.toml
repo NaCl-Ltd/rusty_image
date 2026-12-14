@@ -15,6 +15,10 @@ rb-sys = { version = "0.9", features = ["stable-api-compiled-fallback"] }
 blurhash = "0.2.3"
 # The version image uses, so that there is one copy.
 moxcms = "0.8.1"
+# JPEG is decoded by zune-jpeg directly, to turn off its SIMD code at run
+# time (see decode_jpeg). The versions image uses, so that there is one copy.
+zune-core = { version = "0.5.4", default-features = false, features = ["std"] }
+zune-jpeg = { version = "0.5.15", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 
 [build-dependencies]

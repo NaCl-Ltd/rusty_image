@@ -17,6 +17,8 @@ Only common web formats are supported:
 
 Metadata (EXIF, ICC profiles etc.) is never written. EXIF orientation is applied when loading, and colors are converted from the embedded ICC profile to sRGB (with [moxcms](https://crates.io/crates/moxcms)), so that images look the same without their profile.
 
+JPEG is decoded by [zune-jpeg](https://crates.io/crates/zune-jpeg) with its SIMD code turned off: that code is written with `unsafe` intrinsics, and the decoder parses untrusted input. Decoding is slower in exchange. For images from a trusted source, `Image.open(path, simd: true)` (or `loader(simd: true)`) uses SIMD where the CPU supports it.
+
 ## Installation
 
 ```bash

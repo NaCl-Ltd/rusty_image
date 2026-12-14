@@ -431,6 +431,8 @@ dependencies = [
  "rb-sys",
  "rb-sys-env",
  "rb-sys-test-helpers",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

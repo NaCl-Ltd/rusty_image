@@ -28,14 +28,15 @@ module ImageProcessing
 
       # Loads the image. Images are auto-rotated according to EXIF orientation
       # unless +autorot: false+ is given, and converted from their ICC profile
-      # to sRGB unless +srgb: false+ is given. +max_pixels+ and +max_memory+
-      # are passed to RustyImage::Image.open. Other loader options (e.g.
-      # +page+, passed by Active Storage) are ignored.
-      def self.load_image(path_or_image, autorot: true, srgb: true, max_pixels: nil, max_memory: nil, **_options)
+      # to sRGB unless +srgb: false+ is given. +max_pixels+, +max_memory+ and
+      # +simd+ are passed to RustyImage::Image.open. Other loader options
+      # (e.g. +page+, passed by Active Storage) are ignored.
+      def self.load_image(path_or_image, autorot: true, srgb: true, max_pixels: nil, max_memory: nil, simd: false,
+                          **_options)
         return path_or_image if path_or_image.is_a?(::RustyImage::Image)
 
         ::RustyImage::Image.open(path_or_image, autorot: autorot, srgb: srgb,
-                                                max_pixels: max_pixels, max_memory: max_memory)
+                                                max_pixels: max_pixels, max_memory: max_memory, simd: simd)
       end
 
       # Saves the image. +quality+ is used for JPEG. Other saver options are

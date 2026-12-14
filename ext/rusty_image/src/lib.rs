@@ -10,8 +10,8 @@ use image::codecs::webp::WebPEncoder;
 use image::imageops::FilterType;
 use image::metadata::Orientation;
 use image::{
-    DynamicImage, GenericImageView, ImageDecoder, ImageReader, Limits, Rgb, RgbImage, Rgba,
-    RgbaImage,
+    DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader, Limits, Rgb, RgbImage,
+    Rgba, RgbaImage,
 };
 use magnus::value::Lazy;
 use magnus::{function, method, prelude::*, Error, ExceptionClass, RModule, Ruby};
@@ -43,6 +43,8 @@ fn limit_error(msg: impl std::fmt::Display) -> Error {
 enum OpenError {
     Image(image::ImageError),
     Limit(String),
+    /// A JPEG that zune-jpeg could not decode.
+    Decode(String),
 }
 
 impl From<image::ImageError> for OpenError {
@@ -157,6 +159,80 @@ fn to_srgb(img: &mut DynamicImage, icc: &[u8]) {
     }
 }
 
+/// Decodes a JPEG with zune-jpeg directly rather than through image, so that
+/// its SIMD code can be turned off: the IDCT, upsampling and color
+/// conversion for AVX2 and NEON are written with `unsafe` intrinsics, which
+/// would put the parsing of untrusted input outside of what the compiler
+/// checks. image enables them and gives no way to turn them off, and since
+/// it depends on zune-jpeg with its default features, they are compiled in
+/// anyway; `set_use_unsafe(false)` keeps them from being run. Decoding is
+/// slower, which matters less than safety for uploaded images. When `simd`
+/// is true, for input that is trusted, the SIMD code is used where the CPU
+/// supports it.
+///
+/// The output is 8-bit RGB, RGBA, gray or gray with alpha as in the input;
+/// CMYK and YCCK are converted to RGB, as image does. `check` is called with
+/// the dimensions and the size of the decoded buffer before decoding.
+fn decode_jpeg(
+    bytes: &[u8],
+    srgb: bool,
+    simd: bool,
+    check: impl Fn(u32, u32, u64) -> Result<(), OpenError>,
+) -> Result<(DynamicImage, Orientation, Option<Vec<u8>>), OpenError> {
+    use image::{GrayAlphaImage, GrayImage};
+    use zune_core::bytestream::ZCursor;
+    use zune_core::colorspace::ColorSpace;
+    use zune_core::options::DecoderOptions;
+    use zune_jpeg::errors::DecodeErrors;
+
+    let decode_error = |e: DecodeErrors| match e {
+        DecodeErrors::LargeDimensions(_) => OpenError::Limit(e.to_string()),
+        e => OpenError::Decode(e.to_string()),
+    };
+    // No limit on the dimensions here: check applies the caller's limits.
+    let options = DecoderOptions::default()
+        .set_use_unsafe(simd)
+        .set_strict_mode(false)
+        .set_max_width(usize::MAX)
+        .set_max_height(usize::MAX);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    decoder.decode_headers().map_err(decode_error)?;
+    let (width, height) = decoder.dimensions().expect("headers were decoded");
+    // A JPEG is at most 65535 x 65535.
+    let (width, height) = (width as u32, height as u32);
+    let color_space = match decoder.input_colorspace().expect("headers were decoded") {
+        cs @ (ColorSpace::RGB | ColorSpace::RGBA | ColorSpace::Luma | ColorSpace::LumaA) => cs,
+        _ => ColorSpace::RGB,
+    };
+    decoder.set_options(decoder.options().jpeg_set_out_colorspace(color_space));
+    let channels = color_space.num_components() as u64;
+    let bytes = u64::from(width) * u64::from(height) * channels;
+    check(width, height, bytes)?;
+
+    let orientation = decoder
+        .exif()
+        .and_then(|exif| Orientation::from_exif_chunk(exif))
+        .unwrap_or(Orientation::NoTransforms);
+    let icc_profile = if srgb { decoder.icc_profile() } else { None };
+    let data = decoder.decode().map_err(decode_error)?;
+    let short = || OpenError::Decode("the decoded data is shorter than the image".into());
+    let img = match color_space {
+        ColorSpace::RGB => {
+            DynamicImage::ImageRgb8(RgbImage::from_raw(width, height, data).ok_or_else(short)?)
+        }
+        ColorSpace::RGBA => {
+            DynamicImage::ImageRgba8(RgbaImage::from_raw(width, height, data).ok_or_else(short)?)
+        }
+        ColorSpace::Luma => {
+            DynamicImage::ImageLuma8(GrayImage::from_raw(width, height, data).ok_or_else(short)?)
+        }
+        _ => DynamicImage::ImageLumaA8(
+            GrayAlphaImage::from_raw(width, height, data).ok_or_else(short)?,
+        ),
+    };
+    Ok((img, orientation, icc_profile))
+}
+
 fn parse_color(color: &[u8]) -> Result<Rgba<u8>, Error> {
     match *color {
         [l] => Ok(Rgba([l, l, l, 255])),
@@ -178,10 +254,12 @@ impl Image {
         Image { inner }
     }
 
-    /// Image.open(path, autorot, srgb, max_pixels, max_memory) -- decodes the
-    /// file. The format is detected from the content. When `autorot` is true,
-    /// EXIF orientation is applied. When `srgb` is true, the colors are
-    /// converted from the embedded ICC profile, if any, to sRGB.
+    /// Image.open(path, autorot, srgb, max_pixels, max_memory, simd) --
+    /// decodes the file. The format is detected from the content. When
+    /// `autorot` is true, EXIF orientation is applied. When `srgb` is true,
+    /// the colors are converted from the embedded ICC profile, if any, to
+    /// sRGB. When `simd` is true, JPEG is decoded with SIMD (see
+    /// decode_jpeg).
     ///
     /// The image is refused before its pixels are decoded when it has more
     /// than `max_pixels` pixels or its decoded buffer would take more than
@@ -193,6 +271,7 @@ impl Image {
         srgb: bool,
         max_pixels: Option<u64>,
         max_memory: Option<u64>,
+        simd: bool,
     ) -> Result<Self, Error> {
         let result = without_gvl(|| -> Result<DynamicImage, OpenError> {
             let mut reader = ImageReader::open(&path)?.with_guessed_format()?;
@@ -201,26 +280,37 @@ impl Image {
                 limits.max_alloc = Some(max);
             }
             let max_alloc = limits.max_alloc;
-            reader.limits(limits);
-            let mut decoder = reader.into_decoder()?;
-            let (width, height) = decoder.dimensions();
-            let pixels = u64::from(width) * u64::from(height);
-            if let Some(max) = max_pixels.filter(|&max| pixels > max) {
-                return Err(OpenError::Limit(format!(
-                    "{width}x{height} is more than {max} pixels"
-                )));
-            }
-            // PNG and GIF check max_alloc themselves, but the JPEG and WebP
-            // decoders do not, so the buffer they will fill is checked here.
-            let bytes = decoder.total_bytes();
-            if let Some(max) = max_alloc.filter(|&max| bytes > max) {
-                return Err(OpenError::Limit(format!(
-                    "{width}x{height} needs {bytes} bytes, more than {max}"
-                )));
-            }
-            let orientation = decoder.orientation()?;
-            let icc_profile = if srgb { decoder.icc_profile()? } else { None };
-            let mut img = DynamicImage::from_decoder(decoder)?;
+            // Called with the size of the decoded buffer before the pixels
+            // are decoded. PNG and GIF check max_alloc themselves, but the
+            // JPEG and WebP decoders do not, so the buffer is checked here.
+            let check = |width: u32, height: u32, bytes: u64| -> Result<(), OpenError> {
+                let pixels = u64::from(width) * u64::from(height);
+                if let Some(max) = max_pixels.filter(|&max| pixels > max) {
+                    return Err(OpenError::Limit(format!(
+                        "{width}x{height} is more than {max} pixels"
+                    )));
+                }
+                if let Some(max) = max_alloc.filter(|&max| bytes > max) {
+                    return Err(OpenError::Limit(format!(
+                        "{width}x{height} needs {bytes} bytes, more than {max}"
+                    )));
+                }
+                Ok(())
+            };
+            let (mut img, orientation, icc_profile) = if reader.format() == Some(ImageFormat::Jpeg)
+            {
+                drop(reader);
+                decode_jpeg(&std::fs::read(&path)?, srgb, simd, check)?
+            } else {
+                reader.limits(limits);
+                let mut decoder = reader.into_decoder()?;
+                let (width, height) = decoder.dimensions();
+                check(width, height, decoder.total_bytes())?;
+                let orientation = decoder.orientation()?;
+                let icc_profile = if srgb { decoder.icc_profile()? } else { None };
+                let img = DynamicImage::from_decoder(decoder)?;
+                (img, orientation, icc_profile)
+            };
             if let Some(icc) = icc_profile {
                 to_srgb(&mut img, &icc);
             }
@@ -235,6 +325,7 @@ impl Image {
                 limit_error(format!("failed to load {path}: {e}"))
             }
             OpenError::Image(e) => error(format!("failed to load {path}: {e}")),
+            OpenError::Decode(msg) => error(format!("failed to load {path}: {msg}")),
         })
     }
 
@@ -496,7 +587,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     module.define_error("LimitError", error)?;
 
     let class = module.define_class("Image", ruby.class_object())?;
-    class.define_singleton_method("open", function!(Image::open, 5))?;
+    class.define_singleton_method("open", function!(Image::open, 6))?;
     class.define_singleton_method("dimensions", function!(Image::dimensions, 1))?;
     class.define_singleton_method("new", function!(Image::new, 3))?;
     class.define_method("width", method!(Image::width, 0))?;

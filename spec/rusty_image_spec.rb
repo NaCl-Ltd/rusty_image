@@ -45,6 +45,44 @@ RSpec.describe RustyImage::Image do
     expect(described_class.dimensions(path)).to eq [20, 40]
   end
 
+  describe "JPEG" do
+    it "decodes a gray JPEG as gray" do
+      path = File.join(tmpdir, "gray.jpg")
+      described_class.new(8, 8, [200, 100, 50]).grayscale.write(path)
+      image = described_class.open(path)
+      expect(image.has_alpha?).to be false
+      r, g, b, a = image.pixel(1, 1)
+      expect([r == g && g == b, a]).to eq [true, 255]
+    end
+
+    it "decodes a JPEG wider than tall at any size" do
+      path = fixture("odd.jpg", width: 33, height: 17)
+      image = described_class.open(path)
+      expect(image.size).to eq [33, 17]
+      expect(color_close?(image.pixel(2, 8), [255, 0, 0])).to be true
+      expect(color_close?(image.pixel(30, 8), [0, 0, 255])).to be true
+    end
+
+    it "decodes the same image with simd: true" do
+      path = fixture("simd.jpg", width: 64, height: 48)
+      scalar = described_class.open(path)
+      simd = described_class.open(path, simd: true)
+      expect(simd.size).to eq scalar.size
+      [[3, 3], [40, 20], [63, 47]].each do |x, y|
+        expect(color_close?(simd.pixel(x, y), scalar.pixel(x, y), 2)).to be true
+      end
+    end
+
+    it "raises RustyImage::Error, not LimitError, for a broken JPEG" do
+      data = File.binread(fixture("a.jpg"))
+      path = File.join(tmpdir, "broken.jpg")
+      File.binwrite(path, data.byteslice(0, 30))
+      expect { described_class.open(path) }.to raise_error(RustyImage::Error) { |e|
+        expect(e).not_to be_a(RustyImage::LimitError)
+      }
+    end
+  end
+
   it "flattens alpha onto white when saving as JPEG" do
     path = File.join(tmpdir, "a.jpg")
     described_class.new(4, 4, [0, 0, 0, 0]).write(path)
