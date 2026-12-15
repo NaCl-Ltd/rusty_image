@@ -11,7 +11,7 @@ Only common web formats are supported:
 | Format | Read | Write |
 | ------ | ---- | ----- |
 | JPEG   | ✓    | ✓ (alpha is flattened onto white) |
-| PNG    | ✓    | ✓ |
+| PNG    | ✓    | ✓ (a fully opaque alpha channel is dropped) |
 | GIF    | ✓ (first frame) | ✓ (single frame) |
 | WebP   | ✓    | ✓ (lossless only; `quality` is ignored) |
 
@@ -51,7 +51,7 @@ Supported operations:
 - `rotate(degrees)` (multiples of 90 only), `crop(left, top, width, height)`, `flip(:horizontal | :vertical)`
 - `grayscale`, `blur(sigma)`, `sharpen(sigma = 1.0, threshold = 0)`, `strip` (no-op)
 - resize operations accept `sharpen: true`
-- `saver(quality: 85)` sets JPEG quality (default 75); `loader(autorot: false)` disables auto-rotation, `loader(srgb: false)` disables the conversion to sRGB, `loader(max_pixels: 40_000_000, max_memory: 256 * 1024 * 1024)` limits the decoded image
+- `saver(quality: 85)` sets JPEG quality (default 75), `saver(compression: 9)` sets the PNG compression level (0-9, as libvips; a fast level by default); `loader(autorot: false)` disables auto-rotation, `loader(srgb: false)` disables the conversion to sRGB, `loader(max_pixels: 40_000_000, max_memory: 256 * 1024 * 1024)` limits the decoded image
 
 ### Active Storage
 
@@ -73,6 +73,9 @@ image.blurhash # => "LEHV6nWB2yk8pyo0adR*.7kCMdnj" (4 x 3 components by default)
 # has_alpha? tells whether there is an alpha channel; opaque? whether every
 # pixel is fully opaque (an RGBA screenshot usually is)
 image.write("out", format: image.opaque? ? "jpg" : "png")
+
+# PNG compression level, 0-9 as zlib (9 is the smallest and slowest)
+image.write("out.png", compression: 9)
 
 # Refuse images over the limits before decoding their pixels
 RustyImage::Image.open(path, max_pixels: 40_000_000, max_memory: 256 * 1024 * 1024)

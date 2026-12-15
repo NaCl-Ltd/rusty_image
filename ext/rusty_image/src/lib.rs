@@ -5,7 +5,7 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
 use image::codecs::gif::GifEncoder;
 use image::codecs::jpeg::JpegEncoder;
-use image::codecs::png::PngEncoder;
+use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
 use image::codecs::webp::WebPEncoder;
 use image::imageops::FilterType;
 use image::metadata::Orientation;
@@ -375,21 +375,8 @@ impl Image {
     /// images, such as screenshots saved as PNG, still come with an alpha
     /// channel, which `has_alpha?` cannot tell apart from transparency.
     fn is_opaque(&self) -> bool {
-        fn all_max<T: Copy + PartialEq>(samples: &[T], channels: usize, max: T) -> bool {
-            samples
-                .chunks_exact(channels)
-                .all(|pixel| pixel[channels - 1] == max)
-        }
-
         let img = &self.inner;
-        without_gvl(|| match img {
-            DynamicImage::ImageLumaA8(buf) => all_max(buf, 2, u8::MAX),
-            DynamicImage::ImageRgba8(buf) => all_max(buf, 4, u8::MAX),
-            DynamicImage::ImageLumaA16(buf) => all_max(buf, 2, u16::MAX),
-            DynamicImage::ImageRgba16(buf) => all_max(buf, 4, u16::MAX),
-            DynamicImage::ImageRgba32F(buf) => buf.pixels().all(|p| p.0[3] >= 1.0),
-            _ => !img.color().has_alpha(),
-        })
+        without_gvl(|| is_opaque(img))
     }
 
     /// Returns the pixel at (x, y) as [r, g, b, a].
@@ -517,12 +504,29 @@ impl Image {
     }
 
     /// Writes the image to `path` in `format` ("jpg", "jpeg", "png", "gif"
-    /// or "webp"). `quality` (1-100) is used only for JPEG.
-    fn write(&self, path: String, format: String, quality: Option<u8>) -> Result<(), Error> {
+    /// or "webp"). `quality` (1-100) is used only for JPEG. `compression`
+    /// (0-9, as zlib's levels: 0 stores the data uncompressed, 9 is the
+    /// smallest and slowest) is used only for PNG; when nil, image's fast
+    /// default is used.
+    ///
+    /// A PNG of an image whose alpha channel is fully opaque is written
+    /// without it, which is smaller and shows the same pixels.
+    fn write(
+        &self,
+        path: String,
+        format: String,
+        quality: Option<u8>,
+        compression: Option<u8>,
+    ) -> Result<(), Error> {
         let format = format.to_ascii_lowercase();
         if !matches!(format.as_str(), "jpg" | "jpeg" | "png" | "gif" | "webp") {
             return Err(error(format!("unsupported output format: {format}")));
         }
+        let compression = match compression {
+            None => CompressionType::Fast,
+            Some(level @ 0..=9) => CompressionType::Level(level),
+            Some(_) => return Err(arg_error("compression must be between 0 and 9")),
+        };
         let quality = quality.unwrap_or(75).clamp(1, 100);
         let img = &self.inner;
         let result = without_gvl(|| -> image::ImageResult<()> {
@@ -531,13 +535,22 @@ impl Image {
                 "jpg" | "jpeg" => {
                     flatten(img).write_with_encoder(JpegEncoder::new_with_quality(&mut w, quality))?
                 }
-                "png" => match img {
-                    DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_) => {
-                        DynamicImage::ImageRgba16(img.to_rgba16())
-                            .write_with_encoder(PngEncoder::new(&mut w))?
+                "png" => {
+                    let encoder =
+                        PngEncoder::new_with_quality(&mut w, compression, PngFilter::Adaptive);
+                    // PNG has no floating point samples.
+                    let wide = match img {
+                        DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_) => {
+                            Some(DynamicImage::ImageRgba16(img.to_rgba16()))
+                        }
+                        _ => None,
+                    };
+                    let img = wide.as_ref().unwrap_or(img);
+                    match without_opaque_alpha(img) {
+                        Some(opaque) => opaque.write_with_encoder(encoder)?,
+                        None => img.write_with_encoder(encoder)?,
                     }
-                    _ => img.write_with_encoder(PngEncoder::new(&mut w))?,
-                },
+                }
                 "gif" => {
                     let mut encoder = GifEncoder::new(&mut w);
                     encoder.encode_frame(image::Frame::new(img.to_rgba8()))?;
@@ -557,6 +570,39 @@ impl Image {
             Ok(())
         });
         result.map_err(|e| error(format!("failed to save {path}: {e}")))
+    }
+}
+
+/// Whether every pixel is fully opaque (see `Image#opaque?`).
+fn is_opaque(img: &DynamicImage) -> bool {
+    fn all_max<T: Copy + PartialEq>(samples: &[T], channels: usize, max: T) -> bool {
+        samples
+            .chunks_exact(channels)
+            .all(|pixel| pixel[channels - 1] == max)
+    }
+
+    match img {
+        DynamicImage::ImageLumaA8(buf) => all_max(buf, 2, u8::MAX),
+        DynamicImage::ImageRgba8(buf) => all_max(buf, 4, u8::MAX),
+        DynamicImage::ImageLumaA16(buf) => all_max(buf, 2, u16::MAX),
+        DynamicImage::ImageRgba16(buf) => all_max(buf, 4, u16::MAX),
+        DynamicImage::ImageRgba32F(buf) => buf.pixels().all(|p| p.0[3] >= 1.0),
+        _ => !img.color().has_alpha(),
+    }
+}
+
+/// The image without its alpha channel, at the same bit depth, when the
+/// channel is there but fully opaque; None otherwise.
+fn without_opaque_alpha(img: &DynamicImage) -> Option<DynamicImage> {
+    if !img.color().has_alpha() || !is_opaque(img) {
+        return None;
+    }
+    match img {
+        DynamicImage::ImageLumaA8(_) => Some(DynamicImage::ImageLuma8(img.to_luma8())),
+        DynamicImage::ImageRgba8(_) => Some(DynamicImage::ImageRgb8(img.to_rgb8())),
+        DynamicImage::ImageLumaA16(_) => Some(DynamicImage::ImageLuma16(img.to_luma16())),
+        DynamicImage::ImageRgba16(_) => Some(DynamicImage::ImageRgb16(img.to_rgb16())),
+        _ => None,
     }
 }
 
@@ -607,6 +653,6 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     class.define_method("blur", method!(Image::blur, 1))?;
     class.define_method("sharpen", method!(Image::sharpen, 2))?;
     class.define_method("_blurhash", method!(Image::blurhash, 2))?;
-    class.define_method("_write", method!(Image::write, 3))?;
+    class.define_method("_write", method!(Image::write, 4))?;
     Ok(())
 }

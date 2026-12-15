@@ -53,13 +53,16 @@ module RustyImage
 
     # Saves the image. The format is taken from +format+ or else from the
     # extension of +path+. +quality+ (1-100) applies to JPEG only.
-    def write(path, format: nil, quality: nil)
+    # +compression+ (0-9, as zlib's levels; 9 is the smallest and slowest)
+    # applies to PNG only, and is a fast level when not given. A PNG whose
+    # alpha channel is fully opaque is written without it.
+    def write(path, format: nil, quality: nil, compression: nil)
       path = path.to_s
       format ||= File.extname(path).delete_prefix(".")
       format = format.to_s.downcase
       raise Error, "unsupported output format: #{format.inspect}" unless FORMATS.include?(format)
 
-      _write(path, format, quality&.to_i)
+      _write(path, format, quality&.to_i, compression&.then { Integer(_1) })
       self
     end
     private :_write

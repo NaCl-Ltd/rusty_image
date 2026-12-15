@@ -107,6 +107,54 @@ RSpec.describe RustyImage::Image do
     expect(color_close?(image.pixel(200, 150), [10, 20, 30], 2)).to be true
   end
 
+  describe "writing PNG" do
+    # The bit depth and color type in the IHDR chunk: color type 0 is gray,
+    # 2 RGB, 4 gray with alpha and 6 RGBA.
+    ihdr = ->(path) { File.binread(path, 26).byteslice(24, 2).unpack("CC") }
+
+    it "drops an alpha channel that is fully opaque" do
+      path = File.join(tmpdir, "opaque.png")
+      described_class.new(4, 4, [10, 20, 30]).embed(4, 4, 0, 0, [0, 0, 0, 0]).write(path)
+      expect(ihdr.(path)).to eq [8, 2]
+      expect(described_class.open(path).pixel(1, 1)).to eq [10, 20, 30, 255]
+    end
+
+    it "keeps an alpha channel that is not fully opaque" do
+      path = File.join(tmpdir, "translucent.png")
+      described_class.new(3, 4, [10, 20, 30]).embed(4, 4, 0, 0, [0, 0, 0, 0]).write(path)
+      expect(ihdr.(path)).to eq [8, 6]
+      expect(described_class.open(path).pixel(3, 1)).to eq [0, 0, 0, 0]
+    end
+
+    it "keeps the bit depth and gray when dropping the alpha channel" do
+      path = File.join(tmpdir, "opaque16.png")
+      source = png("source16.png", Array.new(4, [10, 20, 30, 255]), width: 2, height: 2, depth: 16)
+      described_class.open(source).write(path)
+      expect(ihdr.(path)).to eq [16, 2]
+
+      gray = File.join(tmpdir, "gray.png")
+      described_class.new(4, 4, [10, 20, 30]).embed(4, 4, 0, 0, [0, 0, 0, 0]).grayscale.write(gray)
+      expect(ihdr.(gray)).to eq [8, 0]
+    end
+
+    it "takes the compression level" do
+      image = described_class.open(fixture("a.png", width: 400, height: 300)).resize(400, 300).blur(4)
+      sizes = [0, nil, 9].to_h do |level|
+        path = File.join(tmpdir, "level-#{level.inspect}.png")
+        image.write(path, compression: level)
+        [level, File.size(path)]
+      end
+      expect(sizes[0]).to be > sizes[nil]
+      expect(sizes[9]).to be < sizes[nil]
+      expect(described_class.open(File.join(tmpdir, "level-9.png")).pixel(5, 150)).to eq image.pixel(5, 150)
+    end
+
+    it "rejects a compression level outside 0 to 9" do
+      image = described_class.new(2, 2, [0, 0, 0])
+      expect { image.write(File.join(tmpdir, "a.png"), compression: 10) }.to raise_error(ArgumentError)
+    end
+  end
+
   describe "#opaque?" do
     it "is true without an alpha channel" do
       image = described_class.new(4, 4, [10, 20, 30])

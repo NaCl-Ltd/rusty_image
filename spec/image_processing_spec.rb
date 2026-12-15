@@ -71,6 +71,13 @@ RSpec.describe ImageProcessing::RustyImage do
     expect(File.binread(webp.path, 12)[8, 4]).to eq "WEBP"
   end
 
+  it "passes compression for PNG" do
+    pipeline = described_class.source(source).convert("png").blur(4)
+    fast = pipeline.call
+    best = pipeline.saver(compression: 9).call
+    expect(File.size(best.path)).to be < File.size(fast.path)
+  end
+
   it "saves to a destination" do
     destination = File.join(tmpdir, "out.gif")
     described_class.source(source).resize_to_limit(10, 10).call(destination: destination)
