@@ -4,8 +4,14 @@ require_relative "rusty_image/version"
 require "rusty_image/rusty_image"
 
 module RustyImage
-  # Error is defined by the extension, as is LimitError (an Error raised
-  # when an image is over the limits given to Image.open).
+  # Error is defined by the extension, as are two subclasses:
+  # LimitError, raised when an image is over the limits given to
+  # Image.open, and UnsupportedFormatError, raised by Image.open and
+  # Image.dimensions when a file does not start with the signature of
+  # JPEG, PNG, GIF or WebP (its name is not looked at), or uses a feature
+  # of the format that is not supported, such as a JPEG with arithmetic
+  # coding or 12 bits per sample. Other failures to read an image, such as
+  # a broken file, raise Error itself.
 
   # Output formats supported by Image#write.
   FORMATS = %w[jpg jpeg png gif webp].freeze

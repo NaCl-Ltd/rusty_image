@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 use std::fs::File;
-use std::io::BufWriter;
+use std::io::{BufReader, BufWriter};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
 use image::codecs::gif::GifEncoder;
@@ -32,18 +32,117 @@ static LIMIT_ERROR_CLASS: Lazy<ExceptionClass> = Lazy::new(|ruby| {
     module.const_get("LimitError").unwrap()
 });
 
-fn limit_error(msg: impl std::fmt::Display) -> Error {
-    let ruby = Ruby::get().expect("called from a non-Ruby thread");
-    Error::new(ruby.get_inner(&LIMIT_ERROR_CLASS), msg.to_string())
-}
+/// `RustyImage::UnsupportedFormatError`, defined in `init`.
+static UNSUPPORTED_FORMAT_ERROR_CLASS: Lazy<ExceptionClass> = Lazy::new(|ruby| {
+    let module: RModule = ruby.class_object().const_get("RustyImage").unwrap();
+    module.const_get("UnsupportedFormatError").unwrap()
+});
 
-/// Why Image.open failed, told apart so that an image over the limits
-/// raises `RustyImage::LimitError`.
+/// Why Image.open or Image.dimensions failed, told apart so that an image
+/// over the limits raises `RustyImage::LimitError`, and a file that is not
+/// in a supported format, or uses a feature of it that the decoders do not
+/// support, `RustyImage::UnsupportedFormatError`. A caller can then tell
+/// an image it cannot read from a broken one.
 enum OpenError {
     Image(image::ImageError),
     Limit(String),
     /// A JPEG that zune-jpeg could not decode.
     Decode(String),
+    /// Why the format or its feature is not supported.
+    Unsupported(String),
+}
+
+impl OpenError {
+    /// The Ruby exception, with `doing` (e.g. "load") in its message.
+    fn into_ruby(self, doing: &str, path: &str) -> Error {
+        let ruby = Ruby::get().expect("called from a non-Ruby thread");
+        let (class, detail) = match self {
+            OpenError::Limit(msg) => (&LIMIT_ERROR_CLASS, msg),
+            OpenError::Image(image::ImageError::Limits(e)) => (&LIMIT_ERROR_CLASS, e.to_string()),
+            OpenError::Image(e @ image::ImageError::Unsupported(_)) => {
+                (&UNSUPPORTED_FORMAT_ERROR_CLASS, e.to_string())
+            }
+            OpenError::Image(e) => (&ERROR_CLASS, e.to_string()),
+            OpenError::Decode(msg) => (&ERROR_CLASS, msg),
+            OpenError::Unsupported(msg) => (&UNSUPPORTED_FORMAT_ERROR_CLASS, msg),
+        };
+        let message = format!("failed to {doing} {path}: {detail}");
+        Error::new(ruby.get_inner(class), message)
+    }
+}
+
+/// Opens the file at `path` for decoding, with the format decided from its
+/// first bytes alone. The extension is not trusted: the supported formats
+/// all start with a signature, so a file without one of them is not in a
+/// supported format, whatever its name, and is refused before any decoder
+/// reads it.
+fn open_reader(path: &str) -> Result<ImageReader<BufReader<File>>, OpenError> {
+    use std::io::{Read, Seek};
+
+    let mut file = File::open(path)?;
+    let mut head = Vec::with_capacity(12);
+    (&mut file).take(12).read_to_end(&mut head)?;
+    let format = sniff(&head)
+        .ok_or_else(|| OpenError::Unsupported("not a JPEG, PNG, GIF or WebP image".into()))?;
+    file.rewind()?;
+    Ok(ImageReader::with_format(BufReader::new(file), format))
+}
+
+/// Why a JPEG that failed to decode is not supported, if that is why: it
+/// is coded in a way the decoder does not support (arithmetic coding,
+/// lossless or hierarchical), or has other than 8 bits per sample. zune-jpeg
+/// reports the precision only in the text of its error, so the frame header
+/// is read here instead. None for a JPEG that is merely broken.
+fn jpeg_unsupported(bytes: &[u8]) -> Option<String> {
+    let mut pos = 2;
+    while pos + 4 <= bytes.len() {
+        if bytes[pos] != 0xFF {
+            return None;
+        }
+        let marker = bytes[pos + 1];
+        match marker {
+            // Fill bytes before a marker.
+            0xFF => pos += 1,
+            // Markers without a segment.
+            0x01 | 0xD0..=0xD7 => pos += 2,
+            // A start of frame (C4, C8 and CC are other markers): the
+            // segment has its length, then the precision.
+            0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) => {
+                if !matches!(marker, 0xC0..=0xC2) {
+                    return Some(format!(
+                        "JPEG coded with SOF{} (arithmetic, lossless or hierarchical) is not supported",
+                        marker - 0xC0
+                    ));
+                }
+                let precision = *bytes.get(pos + 4)?;
+                return (precision != 8)
+                    .then(|| format!("JPEG with {precision} bits per sample is not supported"));
+            }
+            // The end of the image, or the start of the scan, before any
+            // frame header.
+            0xD9 | 0xDA => return None,
+            _ => {
+                let length = u16::from_be_bytes([bytes[pos + 2], bytes[pos + 3]]);
+                pos += 2 + usize::from(length);
+            }
+        }
+    }
+    None
+}
+
+/// The format of an image from its first 12 bytes, among those supported.
+fn sniff(head: &[u8]) -> Option<ImageFormat> {
+    if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some(ImageFormat::Jpeg)
+    } else if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(ImageFormat::Png)
+    } else if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        Some(ImageFormat::Gif)
+    } else if head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        Some(ImageFormat::WebP)
+    } else {
+        None
+    }
 }
 
 impl From<image::ImageError> for OpenError {
@@ -186,7 +285,11 @@ fn decode_jpeg(
 
     let decode_error = |e: DecodeErrors| match e {
         DecodeErrors::LargeDimensions(_) => OpenError::Limit(e.to_string()),
-        e => OpenError::Decode(e.to_string()),
+        DecodeErrors::Unsupported(_) => OpenError::Unsupported(e.to_string()),
+        e => match jpeg_unsupported(bytes) {
+            Some(msg) => OpenError::Unsupported(msg),
+            None => OpenError::Decode(e.to_string()),
+        },
     };
     // No limit on the dimensions here: check applies the caller's limits.
     let options = DecoderOptions::default()
@@ -273,7 +376,7 @@ impl Image {
         simd: bool,
     ) -> Result<Self, Error> {
         let result = without_gvl(|| -> Result<DynamicImage, OpenError> {
-            let mut reader = ImageReader::open(&path)?.with_guessed_format()?;
+            let mut reader = open_reader(&path)?;
             let mut limits = Limits::default();
             if let Some(max) = max_memory {
                 limits.max_alloc = Some(max);
@@ -318,28 +421,38 @@ impl Image {
             }
             Ok(img)
         });
-        result.map(Image::wrap).map_err(|e| match e {
-            OpenError::Limit(msg) => limit_error(format!("failed to load {path}: {msg}")),
-            OpenError::Image(image::ImageError::Limits(e)) => {
-                limit_error(format!("failed to load {path}: {e}"))
-            }
-            OpenError::Image(e) => error(format!("failed to load {path}: {e}")),
-            OpenError::Decode(msg) => error(format!("failed to load {path}: {msg}")),
-        })
+        result
+            .map(Image::wrap)
+            .map_err(|e| e.into_ruby("load", &path))
     }
 
     /// Image.dimensions(path) -- reads only the header and returns
     /// [width, height] (after applying EXIF orientation).
     fn dimensions(path: String) -> Result<(u32, u32), Error> {
-        let result = without_gvl(|| -> image::ImageResult<(u32, u32)> {
-            let mut decoder = ImageReader::open(&path)?
-                .with_guessed_format()?
-                .into_decoder()?;
+        let result = without_gvl(|| -> Result<(u32, u32), OpenError> {
+            let reader = open_reader(&path)?;
+            let jpeg = reader.format() == Some(ImageFormat::Jpeg);
+            let mut decoder = match reader.into_decoder() {
+                Ok(decoder) => decoder,
+                // As in decode_jpeg, a JPEG the decoder cannot read may be
+                // one it does not support rather than a broken one.
+                Err(e) if jpeg => {
+                    return Err(match jpeg_unsupported(&std::fs::read(&path)?) {
+                        Some(msg) => OpenError::Unsupported(msg),
+                        None => e.into(),
+                    })
+                }
+                Err(e) => return Err(e.into()),
+            };
             let (w, h) = decoder.dimensions();
             let orientation = decoder.orientation()?;
-            Ok(if swaps_dimensions(orientation) { (h, w) } else { (w, h) })
+            Ok(if swaps_dimensions(orientation) {
+                (h, w)
+            } else {
+                (w, h)
+            })
         });
-        result.map_err(|e| error(format!("failed to read {path}: {e}")))
+        result.map_err(|e| e.into_ruby("read", &path))
     }
 
     /// Image.new(width, height, color) -- creates a solid image.
@@ -742,6 +855,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     let module = ruby.define_module("RustyImage")?;
     let error = module.define_error("Error", ruby.exception_standard_error())?;
     module.define_error("LimitError", error)?;
+    module.define_error("UnsupportedFormatError", error)?;
 
     let class = module.define_class("Image", ruby.class_object())?;
     class.define_singleton_method("open", function!(Image::open, 6))?;

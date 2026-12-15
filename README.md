@@ -6,7 +6,7 @@ Image decoding, encoding and processing are implemented in Rust with the [image]
 - Works as an adapter for [image_processing](https://github.com/janko/image_processing) (`ImageProcessing::RustyImage`)
 - Works as a variant processor for Rails Active Storage
 
-Only common web formats are supported:
+Only common web formats are supported. The format is decided from the first bytes of the file, never from its name. Anything else, and features of these formats that are not supported (such as JPEG with arithmetic coding or 12 bits per sample), raise `RustyImage::UnsupportedFormatError`, so that they can be told from broken files, which raise `RustyImage::Error`:
 
 | Format | Read | Write |
 | ------ | ---- | ----- |

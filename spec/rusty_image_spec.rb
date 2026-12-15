@@ -29,6 +29,74 @@ RSpec.describe RustyImage::Image do
     expect { described_class.open(File.join(tmpdir, "missing.png")) }.to raise_error(RustyImage::Error)
   end
 
+  describe "input formats" do
+    def write_file(name, data)
+      File.join(tmpdir, name).tap { File.binwrite(_1, data) }
+    end
+
+    it "decides the format from the content, whatever the extension says" do
+      png = write_file("really-a-png.jpg", File.binread(fixture("a.png")))
+      expect(described_class.open(png).size).to eq [40, 20]
+      expect(described_class.dimensions(png)).to eq [40, 20]
+    end
+
+    {
+      "a text file named .png" => ["bad.png", "not an image"],
+      "an empty file" => ["empty.jpg", ""],
+      "a BMP" => ["a.bmp", "BM".b + "\0".b * 60],
+      "a TIFF" => ["a.tif", "II*\0".b + "\0".b * 60],
+      "a RIFF file that is not WebP" => ["a.webp", "RIFF\0\0\0\0WAVE".b + "\0".b * 60]
+    }.each do |label, (name, data)|
+      it "raises UnsupportedFormatError for #{label}" do
+        path = write_file(name, data)
+        expect { described_class.open(path) }.to raise_error(RustyImage::UnsupportedFormatError, /not a JPEG, PNG/)
+        expect { described_class.dimensions(path) }.to raise_error(RustyImage::UnsupportedFormatError)
+      end
+    end
+
+    # A baseline JPEG with its start of frame marker (FF C0) and the
+    # precision byte after the segment length changed.
+    def jpeg_with_sof(name, marker: 0xC0, precision: 8)
+      data = File.binread(fixture("plain-#{name}"))
+      sof = data.index("\xFF\xC0".b)
+      data.setbyte(sof + 1, marker)
+      data.setbyte(sof + 4, precision)
+      write_file(name, data)
+    end
+
+    {
+      "12 bits per sample" => [{ precision: 12 }, /12 bits per sample/],
+      "arithmetic coding" => [{ marker: 0xC9 }, /not supported|cannot/i],
+      "lossless coding" => [{ marker: 0xC3 }, /not supported|cannot/i]
+    }.each do |label, (sof, message)|
+      it "raises UnsupportedFormatError for a JPEG with #{label}" do
+        path = jpeg_with_sof("#{label.tr(" ", "-")}.jpg", **sof)
+        expect { described_class.open(path) }.to raise_error(RustyImage::UnsupportedFormatError, message)
+        expect { described_class.dimensions(path) }.to raise_error(RustyImage::UnsupportedFormatError)
+      end
+    end
+
+    it "raises Error, not UnsupportedFormatError, for a broken image in a supported format" do
+      png = write_file("broken.png", File.binread(fixture("a.png")).byteslice(0, 20))
+      jpeg = write_file("broken.jpg", File.binread(fixture("a.jpg")).byteslice(0, 30))
+      [png, jpeg].each do |path|
+        expect { described_class.open(path) }.to raise_error(RustyImage::Error) { |e|
+          expect(e).not_to be_a(RustyImage::UnsupportedFormatError)
+        }
+      end
+    end
+
+    it "raises Error, not UnsupportedFormatError, for a missing file" do
+      expect { described_class.open(File.join(tmpdir, "missing.png")) }.to raise_error(RustyImage::Error) { |e|
+        expect(e).not_to be_a(RustyImage::UnsupportedFormatError)
+      }
+    end
+
+    it "is an Error" do
+      expect(RustyImage::UnsupportedFormatError.ancestors).to include RustyImage::Error
+    end
+  end
+
   it "raises for unsupported output formats" do
     image = described_class.new(2, 2, [0, 0, 0])
     expect { image.write(File.join(tmpdir, "a.tiff")) }.to raise_error(RustyImage::Error, /unsupported/)
