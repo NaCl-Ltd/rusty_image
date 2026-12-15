@@ -107,6 +107,62 @@ RSpec.describe RustyImage::Image do
     expect(color_close?(image.pixel(200, 150), [10, 20, 30], 2)).to be true
   end
 
+  describe "writing JPEG" do
+    # The start of frame marker: C0 is baseline and C2 progressive. Its
+    # segment holds the number of color components after the dimensions.
+    sof = lambda do |data|
+      i = data.index(/\xFF[\xC0\xC2]/n)
+      { progressive: data.getbyte(i + 1) == 0xC2, components: data.getbyte(i + 9) }
+    end
+
+    let(:photo) { described_class.open(fixture("a.png", width: 400, height: 300)).blur(4) }
+
+    it "writes baseline JPEG by default and progressive with interlace: true" do
+      expect(sof.(photo.to_blob("jpg"))[:progressive]).to be false
+      expect(sof.(photo.to_blob("jpg", interlace: true))[:progressive]).to be true
+      path = File.join(tmpdir, "progressive.jpg")
+      File.binwrite(path, photo.to_blob("jpg", interlace: true))
+      expect(color_close?(described_class.open(path).pixel(20, 150), photo.pixel(20, 150), 6)).to be true
+    end
+
+    it "is smaller with optimize_coding: true" do
+      plain = photo.to_blob("jpg", quality: 85)
+      optimized = photo.to_blob("jpg", quality: 85, optimize_coding: true)
+      expect(optimized.bytesize).to be < plain.bytesize
+    end
+
+    it "optimizes the Huffman tables of a progressive JPEG, as libjpeg does" do
+      expect(photo.to_blob("jpg", interlace: true)).to eq photo.to_blob("jpg", interlace: true, optimize_coding: true)
+    end
+
+    it "writes a gray image as a gray JPEG" do
+      expect(sof.(photo.to_blob("jpg"))[:components]).to eq 3
+      expect(sof.(photo.grayscale.to_blob("jpg"))[:components]).to eq 1
+    end
+
+    it "lowers the size with the quality" do
+      sizes = [95, 75, 50].map { photo.to_blob("jpg", quality: _1).bytesize }
+      expect(sizes).to eq sizes.sort.reverse
+    end
+  end
+
+  describe "#to_blob" do
+    it "returns the bytes #write writes, as a binary String" do
+      image = described_class.open(fixture("a.png"))
+      %w[jpg png gif webp].each do |format|
+        path = File.join(tmpdir, "blob.#{format}")
+        image.write(path)
+        blob = image.to_blob(format)
+        expect(blob.encoding).to eq Encoding::BINARY
+        expect(blob).to eq File.binread(path)
+      end
+    end
+
+    it "raises for unsupported formats" do
+      expect { described_class.new(2, 2, [0, 0, 0]).to_blob("tiff") }.to raise_error(RustyImage::Error, /unsupported/)
+    end
+  end
+
   describe "writing PNG" do
     # The bit depth and color type in the IHDR chunk: color type 0 is gray,
     # 2 RGB, 4 gray with alpha and 6 RGBA.

@@ -19,6 +19,9 @@ moxcms = "0.8.1"
 # time (see decode_jpeg). The versions image uses, so that there is one copy.
 zune-core = { version = "0.5.4", default-features = false, features = ["std"] }
 zune-jpeg = { version = "0.5.15", default-features = false, features = ["std"] }
+# JPEG is encoded by jpeg-encoder, without its SIMD feature (no unsafe code).
+# Its license includes the IJG license: see the README.
+jpeg-encoder = { version = "0.7.1", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 
 [build-dependencies]

@@ -4,7 +4,6 @@ use std::io::BufWriter;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
 use image::codecs::gif::GifEncoder;
-use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
 use image::codecs::webp::WebPEncoder;
 use image::imageops::FilterType;
@@ -503,21 +502,86 @@ impl Image {
         result.map_err(|e| error(format!("failed to compute blurhash: {e:?}")))
     }
 
-    /// Writes the image to `path` in `format` ("jpg", "jpeg", "png", "gif"
-    /// or "webp"). `quality` (1-100) is used only for JPEG. `compression`
-    /// (0-9, as zlib's levels: 0 stores the data uncompressed, 9 is the
-    /// smallest and slowest) is used only for PNG; when nil, image's fast
-    /// default is used.
-    ///
-    /// A PNG of an image whose alpha channel is fully opaque is written
-    /// without it, which is smaller and shows the same pixels.
+    /// Writes the image to `path` in `format`, with the options described at
+    /// `SaveOptions::new`.
     fn write(
         &self,
         path: String,
         format: String,
         quality: Option<u8>,
         compression: Option<u8>,
+        interlace: bool,
+        optimize_coding: bool,
     ) -> Result<(), Error> {
+        let options = SaveOptions::new(format, quality, compression, interlace, optimize_coding)?;
+        let img = &self.inner;
+        let result = without_gvl(|| -> image::ImageResult<()> {
+            let mut w = BufWriter::new(File::create(&path)?);
+            encode(img, &options, &mut w)?;
+            use std::io::Write;
+            w.flush()?;
+            Ok(())
+        });
+        result.map_err(|e| error(format!("failed to save {path}: {e}")))
+    }
+
+    /// Encodes the image in `format` and returns the bytes as a binary
+    /// String, with the same options as `write`. Lets the caller check the
+    /// size of the result, for example to lower the quality until it fits,
+    /// without writing files.
+    fn to_blob(
+        &self,
+        format: String,
+        quality: Option<u8>,
+        compression: Option<u8>,
+        interlace: bool,
+        optimize_coding: bool,
+    ) -> Result<magnus::RString, Error> {
+        let options = SaveOptions::new(format, quality, compression, interlace, optimize_coding)?;
+        let img = &self.inner;
+        let result = without_gvl(|| -> image::ImageResult<Vec<u8>> {
+            let mut bytes = Vec::new();
+            encode(img, &options, &mut bytes)?;
+            Ok(bytes)
+        });
+        let bytes = result.map_err(|e| error(format!("failed to encode: {e}")))?;
+        let ruby = Ruby::get().expect("called from a non-Ruby thread");
+        Ok(ruby.str_from_slice(&bytes))
+    }
+}
+
+/// How `write` and `to_blob` encode the image.
+struct SaveOptions {
+    format: String,
+    quality: u8,
+    compression: CompressionType,
+    interlace: bool,
+    optimize_coding: bool,
+}
+
+impl SaveOptions {
+    /// `format` is "jpg", "jpeg", "png", "gif" or "webp".
+    ///
+    /// For JPEG, `quality` (1-100, 75 when nil) sets the quality,
+    /// `interlace` writes a progressive JPEG, which browsers show at low
+    /// detail first, and `optimize_coding` computes Huffman tables for the
+    /// image, which makes it smaller at the same quality. The names are
+    /// those of libvips' jpegsave. `interlace` implies `optimize_coding`,
+    /// as in libjpeg: with the standard tables a progressive JPEG came out
+    /// twice the size of a baseline one.
+    ///
+    /// For PNG, `compression` (0-9, as zlib's levels: 0 stores the data
+    /// uncompressed, 9 is the smallest and slowest; image's fast level when
+    /// nil) sets the compression. An image whose alpha channel is fully
+    /// opaque is written without it, which is smaller and shows the same
+    /// pixels.
+    fn new(
+        format: String,
+        quality: Option<u8>,
+        compression: Option<u8>,
+        interlace: bool,
+        optimize_coding: bool,
+    ) -> Result<Self, Error> {
         let format = format.to_ascii_lowercase();
         if !matches!(format.as_str(), "jpg" | "jpeg" | "png" | "gif" | "webp") {
             return Err(error(format!("unsupported output format: {format}")));
@@ -527,50 +591,97 @@ impl Image {
             Some(level @ 0..=9) => CompressionType::Level(level),
             Some(_) => return Err(arg_error("compression must be between 0 and 9")),
         };
-        let quality = quality.unwrap_or(75).clamp(1, 100);
-        let img = &self.inner;
-        let result = without_gvl(|| -> image::ImageResult<()> {
-            let mut w = BufWriter::new(File::create(&path)?);
-            match format.as_str() {
-                "jpg" | "jpeg" => {
-                    flatten(img).write_with_encoder(JpegEncoder::new_with_quality(&mut w, quality))?
-                }
-                "png" => {
-                    let encoder =
-                        PngEncoder::new_with_quality(&mut w, compression, PngFilter::Adaptive);
-                    // PNG has no floating point samples.
-                    let wide = match img {
-                        DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_) => {
-                            Some(DynamicImage::ImageRgba16(img.to_rgba16()))
-                        }
-                        _ => None,
-                    };
-                    let img = wide.as_ref().unwrap_or(img);
-                    match without_opaque_alpha(img) {
-                        Some(opaque) => opaque.write_with_encoder(encoder)?,
-                        None => img.write_with_encoder(encoder)?,
-                    }
-                }
-                "gif" => {
-                    let mut encoder = GifEncoder::new(&mut w);
-                    encoder.encode_frame(image::Frame::new(img.to_rgba8()))?;
-                }
-                "webp" => {
-                    let converted = if img.color().has_alpha() {
-                        DynamicImage::ImageRgba8(img.to_rgba8())
-                    } else {
-                        DynamicImage::ImageRgb8(img.to_rgb8())
-                    };
-                    converted.write_with_encoder(WebPEncoder::new_lossless(&mut w))?
-                }
-                _ => unreachable!(),
-            }
-            use std::io::Write;
-            w.flush()?;
-            Ok(())
-        });
-        result.map_err(|e| error(format!("failed to save {path}: {e}")))
+        Ok(SaveOptions {
+            format,
+            quality: quality.unwrap_or(75).clamp(1, 100),
+            compression,
+            interlace,
+            optimize_coding,
+        })
     }
+}
+
+fn encode<W: std::io::Write>(
+    img: &DynamicImage,
+    options: &SaveOptions,
+    w: &mut W,
+) -> image::ImageResult<()> {
+    match options.format.as_str() {
+        "jpg" | "jpeg" => encode_jpeg(img, options, w)?,
+        "png" => {
+            let encoder = PngEncoder::new_with_quality(w, options.compression, PngFilter::Adaptive);
+            // PNG has no floating point samples.
+            let wide = match img {
+                DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_) => {
+                    Some(DynamicImage::ImageRgba16(img.to_rgba16()))
+                }
+                _ => None,
+            };
+            let img = wide.as_ref().unwrap_or(img);
+            match without_opaque_alpha(img) {
+                Some(opaque) => opaque.write_with_encoder(encoder)?,
+                None => img.write_with_encoder(encoder)?,
+            }
+        }
+        "gif" => {
+            let mut encoder = GifEncoder::new(w);
+            encoder.encode_frame(image::Frame::new(img.to_rgba8()))?;
+        }
+        "webp" => {
+            let converted = if img.color().has_alpha() {
+                DynamicImage::ImageRgba8(img.to_rgba8())
+            } else {
+                DynamicImage::ImageRgb8(img.to_rgb8())
+            };
+            converted.write_with_encoder(WebPEncoder::new_lossless(w))?
+        }
+        _ => unreachable!("checked by SaveOptions::new"),
+    }
+    Ok(())
+}
+
+/// Encodes a JPEG with jpeg-encoder, which unlike image's encoder can write
+/// progressive JPEG and optimize the Huffman tables. It is built without its
+/// SIMD feature, so it has no `unsafe` code. Transparency is composited over
+/// white, and a gray image is written as a gray JPEG.
+fn encode_jpeg<W: std::io::Write>(
+    img: &DynamicImage,
+    options: &SaveOptions,
+    w: &mut W,
+) -> image::ImageResult<()> {
+    use jpeg_encoder::{ColorType, Encoder};
+
+    let encoding_error = |e: Box<dyn std::error::Error + Send + Sync>| {
+        image::ImageError::Encoding(image::error::EncodingError::new(
+            ImageFormat::Jpeg.into(),
+            e,
+        ))
+    };
+    let (width, height) = img.dimensions();
+    let (Ok(w16), Ok(h16)) = (u16::try_from(width), u16::try_from(height)) else {
+        return Err(encoding_error(
+            format!("{width}x{height} is larger than JPEG allows (65535x65535)").into(),
+        ));
+    };
+    let gray = matches!(
+        img,
+        DynamicImage::ImageLuma8(_)
+            | DynamicImage::ImageLumaA8(_)
+            | DynamicImage::ImageLuma16(_)
+            | DynamicImage::ImageLumaA16(_)
+    );
+    let flat = flatten(img);
+    let (data, color_type) = if gray {
+        (flat.to_luma8().into_raw(), ColorType::Luma)
+    } else {
+        (flat.into_rgb8().into_raw(), ColorType::Rgb)
+    };
+    let mut encoder = Encoder::new(w, options.quality);
+    encoder.set_progressive(options.interlace);
+    encoder.set_optimized_huffman_tables(options.optimize_coding || options.interlace);
+    encoder
+        .encode(&data, w16, h16, color_type)
+        .map_err(|e| encoding_error(e.into()))
 }
 
 /// Whether every pixel is fully opaque (see `Image#opaque?`).
@@ -653,6 +764,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     class.define_method("blur", method!(Image::blur, 1))?;
     class.define_method("sharpen", method!(Image::sharpen, 2))?;
     class.define_method("_blurhash", method!(Image::blurhash, 2))?;
-    class.define_method("_write", method!(Image::write, 4))?;
+    class.define_method("_write", method!(Image::write, 6))?;
+    class.define_method("_to_blob", method!(Image::to_blob, 5))?;
     Ok(())
 }

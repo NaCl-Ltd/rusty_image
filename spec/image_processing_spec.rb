@@ -78,6 +78,14 @@ RSpec.describe ImageProcessing::RustyImage do
     expect(File.size(best.path)).to be < File.size(fast.path)
   end
 
+  it "passes interlace and optimize_coding for JPEG" do
+    pipeline = described_class.source(source).convert("jpg").blur(4)
+    plain = File.binread(pipeline.call.path)
+    progressive = File.binread(pipeline.saver(interlace: true, optimize_coding: true).call.path)
+    expect(plain).to include("\xFF\xC0".b)
+    expect(progressive).to include("\xFF\xC2".b)
+  end
+
   it "saves to a destination" do
     destination = File.join(tmpdir, "out.gif")
     described_class.source(source).resize_to_limit(10, 10).call(destination: destination)

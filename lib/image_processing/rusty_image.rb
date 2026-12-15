@@ -39,11 +39,14 @@ module ImageProcessing
                                                 max_pixels: max_pixels, max_memory: max_memory, simd: simd)
       end
 
-      # Saves the image. +quality+ is used for JPEG and +compression+ (0-9, as
-      # libvips' pngsave takes it) for PNG. Other saver options are ignored.
-      # Metadata is never written, so the output is always stripped.
-      def self.save_image(image, path, format = nil, quality: nil, compression: nil, **_options)
-        image.write(path, format: format, quality: quality, compression: compression)
+      # Saves the image. +quality+, +interlace+ and +optimize_coding+ are used
+      # for JPEG and +compression+ (0-9) for PNG, as libvips' jpegsave and
+      # pngsave take them. Other saver options are ignored. Metadata is never
+      # written, so the output is always stripped.
+      def self.save_image(image, path, format = nil, quality: nil, compression: nil, interlace: false,
+                          optimize_coding: false, **_options)
+        image.write(path, format: format, quality: quality, compression: compression,
+                          interlace: interlace, optimize_coding: optimize_coding)
       end
 
       # Resizes the image to not be larger than the specified dimensions.
