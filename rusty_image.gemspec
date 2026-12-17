@@ -10,13 +10,13 @@ Gem::Specification.new do |spec|
 
   spec.summary = "Lightweight image processing for Ruby, powered by the Rust image crate"
   spec.description = "An image processing library that does not depend on ImageMagick or libvips. Works as an ImageProcessing adapter and as an Active Storage variant processor."
-  spec.homepage = "https://github.com/naclyhara/rusty_image"
+  spec.homepage = "https://github.com/NaCl-Ltd/rusty_image"
   spec.license = "MIT"
   spec.required_ruby_version = ">= 3.2.0"
   spec.metadata["allowed_push_host"] = "TODO: Set to your gem server 'https://example.com'"
   spec.metadata["homepage_uri"] = spec.homepage
-  spec.metadata["source_code_uri"] = "https://github.com/naclyhara/rusty_image"
-  spec.metadata["changelog_uri"] = "https://github.com/naclyhara/rusty_image/blob/main/CHANGELOG.md"
+  spec.metadata["source_code_uri"] = "https://github.com/NaCl-Ltd/rusty_image"
+  spec.metadata["changelog_uri"] = "https://github.com/NaCl-Ltd/rusty_image/blob/main/CHANGELOG.md"
 
   # Uncomment the line below to require MFA for gem pushes.
   # This helps protect your gem from supply chain attacks by ensuring
