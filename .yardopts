@@ -1,0 +1,8 @@
+--markup rdoc
+--readme README.md
+--output-dir doc
+--no-private
+lib/**/*.rb
+-
+CHANGELOG.md
+LICENSE.txt

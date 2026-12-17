@@ -15,3 +15,7 @@ group :test do
   gem "image_processing"
   gem "rspec", "~> 3.0"
 end
+
+group :doc do
+  gem "yard"
+end
