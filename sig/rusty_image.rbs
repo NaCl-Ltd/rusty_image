@@ -5,10 +5,20 @@ module RustyImage
   class Error < StandardError
   end
 
+  class LimitError < Error
+  end
+
+  class UnsupportedFormatError < Error
+  end
+
   class Image
+    # [l], [l, a], [r, g, b] or [r, g, b, a], each 0-255
     type color = Array[Integer]
 
-    def self.open: (String | _ToS path, ?autorot: bool) -> Image
+    type format = String | Symbol
+
+    def self.open: (String | _ToS path, ?autorot: boolish, ?srgb: boolish, ?max_pixels: Integer?,
+                    ?max_memory: Integer?, ?simd: boolish) -> Image
     def self.dimensions: (String | _ToS path) -> [Integer, Integer]
     def self.new: (Integer width, Integer height, color color) -> Image
 
@@ -16,7 +26,8 @@ module RustyImage
     def height: () -> Integer
     def size: () -> [Integer, Integer]
     def has_alpha?: () -> bool
-    def pixel: (Integer x, Integer y) -> Array[Integer]
+    def opaque?: () -> bool
+    def pixel: (Integer x, Integer y) -> [Integer, Integer, Integer, Integer]
     def resize: (Integer width, Integer height) -> Image
     def crop: (Integer left, Integer top, Integer width, Integer height) -> Image
     def embed: (Integer width, Integer height, Integer left, Integer top, color color) -> Image
@@ -26,8 +37,17 @@ module RustyImage
     def flip_horizontal: () -> Image
     def flip_vertical: () -> Image
     def grayscale: () -> Image
-    def blur: (Float sigma) -> Image
-    def sharpen: (Float sigma, Integer threshold) -> Image
-    def write: (String | _ToS path, ?format: String | Symbol | nil, ?quality: Integer?) -> self
+    def blur: (Float | Integer sigma) -> Image
+    def sharpen: (Float | Integer sigma, Integer threshold) -> Image
+    def write: (String | _ToS path, ?format: format?, ?quality: Integer?, ?compression: Integer?,
+                ?interlace: boolish, ?optimize_coding: boolish) -> self
+    def to_blob: (format format, ?quality: Integer?, ?compression: Integer?, ?interlace: boolish,
+                  ?optimize_coding: boolish) -> String
+    def blurhash: (?x_components: Integer, ?y_components: Integer) -> String
+    def inspect: () -> String
+  end
+
+  module ActiveStorage
+    def self.install!: () -> void
   end
 end

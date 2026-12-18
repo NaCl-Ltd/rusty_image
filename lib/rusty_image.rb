@@ -4,31 +4,140 @@ require_relative "rusty_image/version"
 require "rusty_image/rusty_image"
 
 module RustyImage
-  # Error is defined by the extension, as are two subclasses:
-  # LimitError, raised when an image is over the limits given to
-  # Image.open, and UnsupportedFormatError, raised by Image.open and
-  # Image.dimensions when a file does not start with the signature of
-  # JPEG, PNG, GIF or WebP (its name is not looked at), or uses a feature
-  # of the format that is not supported, such as a JPEG with arithmetic
-  # coding or 12 bits per sample. Other failures to read an image, such as
-  # a broken file, raise Error itself.
+  # The exception classes are defined by the extension.
+
+  # @!parse
+  #   # Raised when an image cannot be read or written, such as a broken
+  #   # file. Its subclasses tell the cases that are not the file's fault.
+  #   class Error < StandardError; end
+  #
+  #   # Raised by Image.open, before the pixels are decoded, when an image
+  #   # is over the +max_pixels+ or +max_memory+ limits.
+  #   class LimitError < Error; end
+  #
+  #   # Raised by Image.open and Image.dimensions when a file does not start
+  #   # with the signature of JPEG, PNG, GIF or WebP (its name is not looked
+  #   # at), or uses a feature of the format that is not supported, such as
+  #   # a JPEG with arithmetic coding or 12 bits per sample.
+  #   class UnsupportedFormatError < Error; end
 
   # Output formats supported by Image#write.
   FORMATS = %w[jpg jpeg png gif webp].freeze
 
   # An immutable decoded image. Every operation returns a new Image.
   #
-  # Methods implemented in Rust:
-  #   Image.open(path, autorot, srgb, max_pixels, max_memory, simd) # decode a file
-  #   Image.dimensions(path)          # [width, height] read from the header only
-  #   Image.new(width, height, color) # solid image; color is [r, g, b(, a)]
-  #   #width, #height, #has_alpha?, #opaque?, #pixel(x, y)
-  #   #resize(width, height), #crop(left, top, width, height)
-  #   #embed(width, height, left, top, color)
-  #   #rotate90, #rotate180, #rotate270, #flip_horizontal, #flip_vertical
-  #   #grayscale, #blur(sigma), #sharpen(sigma, threshold)
+  # Colors are given as arrays of 0-255 integers: +[l]+ (gray), +[l, a]+,
+  # +[r, g, b]+ or +[r, g, b, a]+.
   class Image
+    # The methods below are implemented in Rust.
+
+    # @!method self.new(width, height, color)
+    #   Creates an image of +width+ x +height+ filled with +color+. It has an
+    #   alpha channel only when +color+ is not fully opaque.
+    #   @param width [Integer]
+    #   @param height [Integer]
+    #   @param color [Array<Integer>]
+    #   @return [Image]
+    #   @raise [ArgumentError] if a dimension is zero or +color+ is malformed
+
+    # @!method width
+    #   @return [Integer] the width in pixels
+
+    # @!method height
+    #   @return [Integer] the height in pixels
+
+    # @!method has_alpha?
+    #   Whether the image has an alpha channel, whatever its values. See
+    #   also #opaque?.
+    #   @return [Boolean]
+
+    # @!method opaque?
+    #   Whether every pixel is fully opaque: true when there is no alpha
+    #   channel, or when every alpha value is the maximum. Many opaque
+    #   images, such as screenshots saved as PNG, still come with an alpha
+    #   channel, which #has_alpha? cannot tell apart from transparency.
+    #   @return [Boolean]
+
+    # @!method pixel(x, y)
+    #   Returns the pixel at (+x+, +y+), whatever the image's channels.
+    #   @param x [Integer]
+    #   @param y [Integer]
+    #   @return [Array<Integer>] +[r, g, b, a]+, each 0-255
+    #   @raise [ArgumentError] if the coordinates are outside of the image
+
+    # @!method resize(width, height)
+    #   Resizes to exactly +width+ x +height+, without keeping the aspect
+    #   ratio, with a Lanczos3 filter. Large reductions first shrink with a
+    #   box filter, for speed.
+    #   @param width [Integer]
+    #   @param height [Integer]
+    #   @return [Image]
+    #   @raise [ArgumentError] if a dimension is zero
+
+    # @!method crop(left, top, width, height)
+    #   Cuts out the +width+ x +height+ area whose top-left corner is at
+    #   (+left+, +top+).
+    #   @param left [Integer]
+    #   @param top [Integer]
+    #   @param width [Integer]
+    #   @param height [Integer]
+    #   @return [Image]
+    #   @raise [ArgumentError] if a dimension is zero or the area is not
+    #     inside the image
+
+    # @!method embed(width, height, left, top, color)
+    #   Places the image on a +width+ x +height+ canvas filled with +color+,
+    #   with its top-left corner at (+left+, +top+), which may be negative.
+    #   Parts that fall outside of the canvas are cut off.
+    #   @param width [Integer]
+    #   @param height [Integer]
+    #   @param left [Integer]
+    #   @param top [Integer]
+    #   @param color [Array<Integer>]
+    #   @return [Image]
+    #   @raise [ArgumentError] if a dimension is zero or +color+ is malformed
+
+    # @!method rotate90
+    #   Rotates 90 degrees clockwise.
+    #   @return [Image]
+
+    # @!method rotate180
+    #   Rotates 180 degrees.
+    #   @return [Image]
+
+    # @!method rotate270
+    #   Rotates 270 degrees clockwise (90 degrees counterclockwise).
+    #   @return [Image]
+
+    # @!method flip_horizontal
+    #   Mirrors left to right.
+    #   @return [Image]
+
+    # @!method flip_vertical
+    #   Mirrors top to bottom.
+    #   @return [Image]
+
+    # @!method grayscale
+    #   Converts to grayscale, keeping the alpha channel if any.
+    #   @return [Image]
+
+    # @!method blur(sigma)
+    #   Blurs with a fast approximation of a Gaussian blur.
+    #   @param sigma [Float] the standard deviation, in pixels
+    #   @return [Image]
+    #   @raise [ArgumentError] if +sigma+ is not positive
+
+    # @!method sharpen(sigma, threshold)
+    #   Sharpens with an unsharp mask.
+    #   @param sigma [Float] the standard deviation of its blur, in pixels
+    #   @param threshold [Integer] the smallest difference from the blurred
+    #     image that is sharpened
+    #   @return [Image]
+    #   @raise [ArgumentError] if +sigma+ is not positive
+
+    # Wrappers that give the Rust methods keyword arguments.
     class << self
+      # @!visibility private
       alias_method :_open, :open
       private :_open
 
@@ -49,9 +158,14 @@ module RustyImage
               simd ? true : false)
       end
 
+      # @!visibility private
       alias_method :_dimensions, :dimensions
       private :_dimensions
 
+      # Returns the size of the image at +path+, reading only its header.
+      # The EXIF orientation is applied, so this is the size of the image
+      # that Image.open returns. Raises UnsupportedFormatError as Image.open
+      # does.
       def dimensions(path)
         _dimensions(path.to_s)
       end
@@ -98,6 +212,7 @@ module RustyImage
     end
     private :_blurhash
 
+    # Returns +[width, height]+.
     def size
       [width, height]
     end
