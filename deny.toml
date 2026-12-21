@@ -15,6 +15,7 @@ allow = [
   "Apache-2.0",
   "BSD-3-Clause",
   "Zlib",
+  "ISC",
   "0BSD",
   "Unlicense",
   "Unicode-3.0",
